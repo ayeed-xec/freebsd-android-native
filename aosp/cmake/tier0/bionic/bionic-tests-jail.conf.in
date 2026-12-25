@@ -61,6 +61,10 @@
 # of the shell user.
 # The jail owns a network stack with a dual-stack loopback named lo.
 # The host keeps its IPv6 socket default.
+#
+# devfs ruleset 4242 is the jail ruleset 4 with /dev/ggctl, which its mode
+# gives to root only, and the GEOM Gate disks nbd*, which nbd-client makes.
+# The host loads geom_gate.ko for nbd-client.
 
 bionic_tests {
 	path = "@ANDROID_JAIL_ROOT@";
@@ -82,7 +86,12 @@ bionic_tests {
 	exec.prepare += "install -d -o 1000 -g 1000 -m 0771 $path/data";
 	exec.prepare += "install -d -o 0 -g 0 -m 0751 $path/data/local";
 	exec.prepare += "install -d -o 0 -g 0 -m 0771 $path/data/local/tmp";
+	exec.prepare += "devfs rule -s 4242 delset";
+	exec.prepare += "devfs rule -s 4242 add include 4";
+	exec.prepare += "devfs rule -s 4242 add path ggctl unhide";
+	exec.prepare += "devfs rule -s 4242 add path 'nbd*' unhide";
 	mount.devfs;
+	devfs_ruleset = 4242;
 	mount = "@GEN@/android-root/apex/com.android.runtime \
 	    $path/apex/com.android.runtime nullfs ro 0 0";
 	mount += "@GEN@/android-root/apex/com.android.i18n \

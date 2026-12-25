@@ -108,6 +108,16 @@ set(TOYBOX_CFLAGS -Os -Wall -Werror -Wno-char-subscripts
 target_compile_options(toybox PRIVATE
     "$<$<COMPILE_LANGUAGE:C,CXX>:${TOYBOX_CFLAGS}>")
 
+# abi_check_toybox: the FreeBSD interfaces that the toybox series defines
+# itself must have the layout of the FreeBSD headers, as in abi_check.
+add_custom_command(OUTPUT "${GEN}/abi_check_toybox.c"
+    COMMAND "${GEN}/abi_probe" -t > "${GEN}/abi_check_toybox.c"
+    DEPENDS "${GEN}/abi_check.c"
+    VERBATIM)
+add_library(abi_check_toybox OBJECT "${GEN}/abi_check_toybox.c")
+soong_cc(abi_check_toybox)
+target_include_directories(abi_check_toybox PRIVATE "${TOYBOX}/toys/other")
+
 # toybox_symlinks of Android.bp: relative links in /system/bin.  CMake does
 # not split a list after a "[", so the "[" link is in the command.
 set(TOYBOX_LINKS acpi base64 basename blkdiscard blockdev brctl cal cat

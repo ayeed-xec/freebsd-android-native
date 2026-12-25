@@ -1,0 +1,61 @@
+d77a53c toybox: Free the memory of an md(4) RAM disk in freeramdisk
+From d77a53c385e3d7d5b98fcbb50d13fbe379ca74b2 Mon Sep 17 00:00:00 2001
+From: AyeedShaikh <ayeedxec@gmail.com>
+Date: Fri, 30 Oct 2026 22:31:45 +0000
+Subject: [PATCH] toybox: Free the memory of an md(4) RAM disk in freeramdisk
+
+FreeBSD has no BLKFLSBUF and no buffer cache of a disk.  Its RAM disks
+are the malloc and swap disks of md(4), and md(4) frees the memory of a
+range on a delete.  freeramdisk now deletes the whole disk with
+DIOCGDELETE, so the memory goes and a read gives zeroes, as on Linux.
+MDIOCQUERY of /dev/mdctl tells the type of the disk /dev/mdN; another
+disk gives EINVAL.
+
+The project freebsd-android-native carries this patch (owner decision
+O17).
+---
+ toys/other/freeramdisk.c | 26 ++++++++++++++++++++++++++
+ 1 file changed, 26 insertions(+)
+
+diff --git a/toys/other/freeramdisk.c b/toys/other/freeramdisk.c
+index 9e6845a..29a29aa 100644
+--- a/toys/other/freeramdisk.c
++++ b/toys/other/freeramdisk.c
+@@ -16,8 +16,34 @@ config FREERAMDISK
+ */
+ 
+ #include "toys.h"
++#ifdef __FreeBSD__
++#include <sys/disk.h>
++#include <sys/mdioctl.h>
++#endif
+ 
+ void freeramdisk_main(void)
+ {
++#ifdef __FreeBSD__
++  // The RAM disks of FreeBSD are the malloc and swap disks of md(4), which
++  // free the memory of a range that is deleted. A disk has no buffer cache.
++  struct md_ioctl md;
++  off_t range[2] = {0, 0};
++  char *s = *toys.optargs;
++  int fd = xopen(*toys.optargs, O_RDWR), cfd = xopen("/dev/mdctl", O_RDWR);
++
++  memset(&md, 0, sizeof(md));
++  md.md_version = MDIOVERSION;
++  md.md_file = toybuf;
++  strstart(&s, "/dev/");
++  if (!strstart(&s, "md") || !*s || s[strspn(s, "0123456789")]
++      || (md.md_unit = atoi(s), ioctl(cfd, MDIOCQUERY, &md))
++      || (md.md_type != MD_MALLOC && md.md_type != MD_SWAP)) {
++    errno = EINVAL;
++    perror_exit_raw(*toys.optargs);
++  }
++  range[1] = md.md_mediasize;
++  xioctl(fd, DIOCGDELETE, range);
++#else
+   xioctl(xopen(*toys.optargs, O_RDWR), BLKFLSBUF, 0);
++#endif
+ }
+-- 
+2.56.0
+
