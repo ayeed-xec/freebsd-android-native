@@ -25,7 +25,8 @@
 #
 # bionic-unit-tests-static and bionic-unit-tests with the elftls, fdsan,
 # malloc, pthread, semaphore, setjmp, signal, stdio, string,
-# stack_protector, sys_mman, system_properties, time and unistd tests.  Flags follow
+# stack_protector, stack_unwinding, sys_mman, system_properties, time and
+# unistd tests.  Flags follow
 # bionic_tests_defaults in bionic's tests/Android.bp.  The dynamic suite
 # links against libc.so and starts through PT_INTERP /system/bin/linker64.
 # It also has the dlext, dlfcn, elftls_dl and link tests, and the libraries
@@ -94,7 +95,8 @@ set(BIONIC_TEST_SRCS utils.cpp buffer_tests.cpp stack_protector_test_helper.cpp 
     fdsan_test.cpp malloc_test.cpp pthread_test.cpp semaphore_test.cpp
     ifaddrs_test.cpp netdb_test.cpp net_if_test.cpp resolv_test.cpp
     setjmp_test.cpp signal_test.cpp stdio_test.cpp string_test.cpp
-    stack_protector_test.cpp sys_epoll_test.cpp sys_mman_test.cpp
+    stack_protector_test.cpp stack_unwinding_test.cpp sys_epoll_test.cpp
+    sys_mman_test.cpp
     sys_select_test.cpp sys_sysinfo_test.cpp sys_xattr_test.cpp
     stdio_ext_test.cpp sys_statvfs_test.cpp sys_sysmacros_test.cpp
     iconv_test.cpp utmp_test.cpp
@@ -450,7 +452,7 @@ target_compile_options(bionic_tests_zipalign PRIVATE
 target_link_options(bionic_tests_zipalign PRIVATE "${GEN}/crtbegin_static.o")
 target_link_libraries(bionic_tests_zipalign PRIVATE -Wl,--start-group
     ziparchive_writer ziparchive z base log ${LIBCXX_STATIC} -Wl,--end-group
-    c_static "${GEN}/crtend.o")
+    c_static "${LIBUNWIND_STATIC}" "${GEN}/crtend.o")
 set_target_properties(bionic_tests_zipalign PROPERTIES
     LINK_DEPENDS "${GEN}/crtbegin_static.o")
 if(BUILTINS_LIB)
@@ -518,7 +520,7 @@ target_compile_options(gen_invalid_elf PRIVATE
     "$<$<COMPILE_LANGUAGE:C,CXX>:-Wall;-Werror>")
 target_link_options(gen_invalid_elf PRIVATE "${GEN}/crtbegin_static.o")
 target_link_libraries(gen_invalid_elf PRIVATE ${LIBCXX_STATIC} c_static
-    "${GEN}/crtend.o")
+    "${LIBUNWIND_STATIC}" "${GEN}/crtend.o")
 set_target_properties(gen_invalid_elf PROPERTIES
     LINK_DEPENDS "${GEN}/crtbegin_static.o")
 if(BUILTINS_LIB)
@@ -583,7 +585,7 @@ target_link_options(bionic-unit-tests-static PRIVATE
     "${GEN}/crtbegin_static.o")
 target_link_libraries(bionic-unit-tests-static PRIVATE ${BIONIC_TEST_LIBS}
     libtest_elftls_shared_var_static libtest_elftls_tprel_static c_static
-    "${GEN}/crtend.o")
+    "${LIBUNWIND_STATIC}" "${GEN}/crtend.o")
 set_target_properties(bionic-unit-tests-static PROPERTIES
     LINK_DEPENDS "${GEN}/crtbegin_static.o")
 
@@ -640,7 +642,7 @@ target_compile_options(propd PRIVATE
 target_link_options(propd PRIVATE "${GEN}/crtbegin_static.o")
 target_link_libraries(propd PRIVATE -Wl,--start-group
     propertyinfoserializer base log ${LIBCXX_STATIC} -Wl,--end-group
-    c_static "${GEN}/crtend.o")
+    c_static "${LIBUNWIND_STATIC}" "${GEN}/crtend.o")
 set_target_properties(propd PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${JAIL_BIN}"
     LINK_DEPENDS "${GEN}/crtbegin_static.o")
 if(BUILTINS_LIB)
@@ -661,7 +663,7 @@ target_compile_options(propwait_test PRIVATE
     "$<$<COMPILE_LANGUAGE:C,CXX>:${PROJECT_CFLAGS}>")
 target_link_options(propwait_test PRIVATE "${GEN}/crtbegin_static.o")
 target_link_libraries(propwait_test PRIVATE ${LIBCXX_STATIC} c_static
-    "${GEN}/crtend.o")
+    "${LIBUNWIND_STATIC}" "${GEN}/crtend.o")
 set_target_properties(propwait_test PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${JAIL_BIN}"
     LINK_DEPENDS "${GEN}/crtbegin_static.o")
@@ -680,7 +682,7 @@ target_compile_options(pthread_stress PRIVATE
     "$<$<COMPILE_LANGUAGE:C,CXX>:${PROJECT_CFLAGS}>")
 target_link_options(pthread_stress PRIVATE "${GEN}/crtbegin_static.o")
 target_link_libraries(pthread_stress PRIVATE ${LIBCXX_STATIC} c_static
-    "${GEN}/crtend.o")
+    "${LIBUNWIND_STATIC}" "${GEN}/crtend.o")
 set_target_properties(pthread_stress PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${JAIL_BIN}"
     LINK_DEPENDS "${GEN}/crtbegin_static.o")

@@ -34,7 +34,9 @@
 #       -DBUILTINS_LIB=/home/dev/build/builtins/lib/freebsd/libclang_rt.builtins-aarch64.a
 #   ninja -C /home/dev/build/tier0 && ctest --test-dir /home/dev/build/tier0
 #
-# linker64 needs libc++ in the bionic sysroot (aosp/cmake/tier0/libcxx.cmake).
+# linker64 needs libc++ in the bionic sysroot (aosp/cmake/tier0/libcxx.cmake),
+# and libc.so, linker64 and the static programs need libunwind
+# (aosp/cmake/tier0/libunwind.cmake).
 
 cmake_minimum_required(VERSION 3.20)
 project(bionic_freebsd_tier0 C CXX ASM)
@@ -54,7 +56,7 @@ set(PLATFORM_SDK_VERSION 37 CACHE STRING "Android API level")
 set(BUILTINS_LIB "" CACHE FILEPATH
     "libclang_rt.builtins-aarch64.a built from compiler-rt; empty: none")
 set(BIONIC_SYSROOT "/home/dev/build/sysroot-bionic-freebsd" CACHE PATH
-    "bionic sysroot with libc++ (aosp/cmake/tier0/libcxx.cmake)")
+    "bionic sysroot with libc++ and libunwind")
 set(AOSP_EXTERNAL "/home/dev/aosp/external" CACHE PATH
     "AOSP external/ checkouts at the pinned build")
 set(SCUDO_SRC "${AOSP_EXTERNAL}/scudo" CACHE PATH
@@ -576,6 +578,12 @@ libc_objects(libc_tzcode
         -Dlint
     INCLUDES "${LIBC}/tzcode" "${LIBC}/upstream-freebsd/android/include")
 
+# libc_unwind_static: dl_iterate_phdr() for a static program and for
+# linker64, so that the unwinder finds their own unwind tables.
+libc_objects(libc_unwind_static
+    SRCS "${LIBC}/bionic/dl_iterate_phdr_static.cpp"
+    FLAGS -DLIBC_STATIC)
+
 # libc_syscalls and libc_common of libc/Android.bp.
 libc_objects(libc_syscalls SRCS "${GEN}/syscalls-arm64.S")
 set(LIBC_COMMON $<TARGET_OBJECTS:libc_syscalls>
@@ -598,12 +606,14 @@ set(LIBC_COMMON $<TARGET_OBJECTS:libc_syscalls>
     $<TARGET_OBJECTS:libsystemproperties>
     $<TARGET_OBJECTS:libpropertyinfoparser>)
 add_library(c_static STATIC ${LIBC_COMMON}
-    $<TARGET_OBJECTS:libc_init_static> ${MALLOC_STATIC})
+    $<TARGET_OBJECTS:libc_init_static>
+    $<TARGET_OBJECTS:libc_unwind_static> ${MALLOC_STATIC})
 soong_cc(c_static LTO_NEVER AFDO MODULE libc)
 set_target_properties(c_static PROPERTIES OUTPUT_NAME c)
 # libc_nomalloc: the C library of linker64.
 add_library(c_nomalloc STATIC ${LIBC_COMMON}
-    $<TARGET_OBJECTS:libc_init_static>)
+    $<TARGET_OBJECTS:libc_init_static>
+    $<TARGET_OBJECTS:libc_unwind_static>)
 soong_cc(c_nomalloc LTO_NEVER)
 
 # The crt objects: crt_and_memtag_defaults, crtbrand and the crt modules
@@ -682,6 +692,13 @@ target_compile_options(dl_android PRIVATE
 target_link_options(dl_android PRIVATE -Wl,-soname,libdl_android.so)
 target_link_libraries(dl_android PRIVATE ld_android)
 
+# libunwind (aosp/cmake/tier0/libunwind.cmake): libc.so takes all of the copy
+# that exports its symbols, and with no version script it exports each
+# global symbol of that copy.  linker64 and each static program link the
+# copy with hidden symbols, as Soong links them.
+set(LIBUNWIND_EXPORTED "${BIONIC_SYSROOT}/usr/lib/libunwind-exported.a")
+set(LIBUNWIND_STATIC "${BIONIC_SYSROOT}/usr/lib/libunwind.a")
+
 # libc.so: libc_common, the dynamic startup, the allocator and
 # libc_sources_shared.  There is no version script yet (libc.map.txt needs
 # bionic's generate-version-script).
@@ -702,7 +719,8 @@ add_library(c_shared SHARED ${LIBC_COMMON}
 soong_cc(c_shared LTO_NEVER AFDO MODULE libc NO_PACK_RELOCATIONS)
 set_target_properties(c_shared PROPERTIES OUTPUT_NAME c SKIP_BUILD_RPATH ON)
 target_link_options(c_shared PRIVATE -Wl,-soname,libc.so)
-target_link_libraries(c_shared PRIVATE ld_android dl_shared dl_android)
+target_link_libraries(c_shared PRIVATE ld_android dl_shared dl_android
+    -Wl,--whole-archive "${LIBUNWIND_EXPORTED}" -Wl,--no-whole-archive)
 if(BUILTINS_LIB)
 	target_link_libraries(c_shared PRIVATE "${BUILTINS_LIB}")
 endif()
@@ -846,7 +864,7 @@ target_link_options(linker64 PRIVATE -Wl,-shared -Wl,-Bsymbolic
     "-Wl,--version-script=${LINKER}/linker.generic.map")
 target_link_libraries(linker64 PRIVATE c_nomalloc
     "${BIONIC_SYSROOT}/usr/lib/libc++.a" "${BIONIC_SYSROOT}/usr/lib/libc++abi.a"
-    base ziparchive z log)
+    base ziparchive z log "${LIBUNWIND_STATIC}")
 if(BUILTINS_LIB)
 	target_link_libraries(linker64 PRIVATE "${BUILTINS_LIB}")
 endif()
@@ -878,7 +896,8 @@ function(static_test name)
 	soong_cc(${name} TEST STATIC)
 	add_dependencies(${name} crt)
 	target_link_options(${name} PRIVATE "${GEN}/crtbegin_static.o")
-	target_link_libraries(${name} PRIVATE c_static "${GEN}/crtend.o")
+	target_link_libraries(${name} PRIVATE c_static "${LIBUNWIND_STATIC}"
+	    "${GEN}/crtend.o")
 	set_target_properties(${name} PROPERTIES
 	    LINK_DEPENDS "${GEN}/crtbegin_static.o")
 	if(BUILTINS_LIB)
@@ -983,6 +1002,51 @@ echo "$out"
 test $rc -eq 0 && echo "$out" | grep -q '^hello from bionic-freebsd'
 ]=] $<TARGET_FILE:linker64> "${GEN}/dup_entry.zip" "${GEN}"
     $<TARGET_FILE:hello_dynamic>)
+# libc.so defines each unwinder symbol that libc.map.txt gives arm64, and
+# linker64 exports none of them.
+add_test(NAME libc_unwinder_symbols COMMAND sh -c [=[
+{
+	"$0" -D --defined-only "$1" | sed 's/^/libc.so /'
+	"$0" -D --defined-only "$2" | sed 's/^/linker64 /'
+} | awk -v map="$3" '
+BEGIN {
+	while ((getline l < map) > 0) {
+		if (l !~ /^[ \t]*(_Unwind_|__register_frame|__deregister_frame)/)
+			continue
+		split(l, f, "#")
+		arch = arm64 = 0
+		k = split(f[2], w, " ")
+		for (i = 1; i <= k; i++) {
+			if (w[i] ~ /^(arm|arm64|x86|x86_64|riscv64)$/)
+				arch = 1
+			if (w[i] == "arm64")
+				arm64 = 1
+		}
+		if (arch && !arm64)
+			continue
+		s = f[1]
+		gsub(/[ \t;]/, "", s)
+		want[s] = 1
+		n++
+	}
+}
+{
+	s = $NF
+	sub(/@.*/, "", s)
+}
+$1 == "libc.so" { have[s] = 1 }
+$1 == "linker64" && (s in want) { print "linker64 exports " s; bad = 1 }
+END {
+	for (s in want)
+		if (!(s in have)) {
+			print "libc.so lacks " s
+			bad = 1
+		}
+	print n " unwinder symbols"
+	exit (bad || n == 0)
+}'
+]=] "${SOONG_LLVM_NM}" $<TARGET_FILE:c_shared> $<TARGET_FILE:linker64>
+    "${LIBC}/libc.map.txt")
 add_test(NAME threads COMMAND thread_test)
 set_tests_properties(threads PROPERTIES PASS_REGULAR_EXPRESSION "^threads ok")
 add_test(NAME signals COMMAND signal_test)
