@@ -60,7 +60,11 @@
 # gives /data/local/tmp to the user that runs the tests, who has the part
 # of the shell user.
 # The jail owns a network stack with a dual-stack loopback named lo.
-# The host keeps its IPv6 socket default.
+# The host keeps its IPv6 socket default.  As init.rc does, each group can
+# open an ICMP datagram socket (net.inet.icmp.ping_group_range), so ping
+# needs no privilege; -i leaves the value out on a kernel without it.  A
+# rule unhides /dev/rfkill, the radio switches of rfkill(4), when its
+# module is loaded before the jail starts.
 
 bionic_tests {
 	path = "@ANDROID_JAIL_ROOT@";
@@ -72,6 +76,8 @@ bionic_tests {
 	exec.created = "ifconfig -j bionic_tests lo0 name lo";
 	exec.created += "ifconfig -j bionic_tests lo inet 127.0.0.1/8 up";
 	exec.created += "sysctl -j bionic_tests net.inet6.ip6.v6only=0";
+	exec.created += "sysctl -i -j bionic_tests \
+	    net.inet.icmp.ping_group_range='0 2147483647'";
 	exec.prepare = "mkdir -p $path/apex/com.android.i18n \
 	    $path/apex/com.android.runtime $path/apex/com.android.tzdata \
 	    $path/system $path/dev $path/mnt/dev \
@@ -104,6 +110,7 @@ bionic_tests {
 	exec.prestart += "devfs -m $path/dev rule apply path __properties__ \
 	    unhide";
 	exec.prestart += "devfs -m $path/dev rule apply path socket unhide";
+	exec.prestart += "devfs -m $path/dev rule apply path rfkill unhide";
 	exec.prestart += "devfs -m $path/dev rule apply path stdin hide";
 	exec.prestart += "devfs -m $path/dev rule apply path stdout hide";
 	exec.prestart += "devfs -m $path/dev rule apply path stderr hide";

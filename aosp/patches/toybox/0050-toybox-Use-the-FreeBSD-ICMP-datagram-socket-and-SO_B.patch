@@ -1,0 +1,160 @@
+From 33990fd99d063c27c6864b306b38a1cdc7a21c5a Mon Sep 17 00:00:00 2001
+From: AyeedShaikh <ayeedxec@gmail.com>
+Date: Tue, 3 Nov 2026 01:03:33 +0530
+Subject: [PATCH] toybox: Use the FreeBSD ICMP datagram socket and
+ SO_BINDTODEVICE
+
+The freebsd-src fork now has the ICMP datagram socket of Linux, which
+lets a user of net.inet.icmp.ping_group_range ping without privilege,
+and SO_BINDTODEVICE.  bionic-freebsd gives SO_MARK as the socket cookie
+SO_USER_COOKIE that ipfw(8) matches.
+
+ping opens the datagram socket on FreeBSD too.  The kernel gives only
+the echo replies of the socket, without the IP header, so the check of
+the raw replies goes.  FreeBSD takes IP_RECVTTL on an IPv4 socket only,
+and gives the ttl in a control message of the type IP_RECVTTL.  ping -m
+sets SO_MARK, as on Linux.  For EACCES, ping shows the FreeBSD sysctl of
+the group range.
+
+traceroute -i and the UDP socket of dhcp bind to their interface with
+SO_BINDTODEVICE, as on Linux.
+
+The project freebsd-android-native carries this patch (owner decision
+O17).
+---
+ toys/net/ping.c           | 37 +++++++++++++++----------------------
+ toys/pending/dhcp.c       |  3 ---
+ toys/pending/traceroute.c |  6 ------
+ 3 files changed, 15 insertions(+), 31 deletions(-)
+
+diff --git a/toys/net/ping.c b/toys/net/ping.c
+index dea3fc4..ad9199b 100644
+--- a/toys/net/ping.c
++++ b/toys/net/ping.c
+@@ -45,9 +45,6 @@ config PING
+ 
+ #include <ifaddrs.h>
+ #include <netinet/ip_icmp.h>
+-#ifdef __FreeBSD__
+-#include <netinet/ip.h>
+-#endif
+ 
+ GLOBALS(
+   char *I;
+@@ -170,51 +167,42 @@ void ping_main(void)
+     error_exit("no v%d addr for -I %s", 4+2*(family==AF_INET6), TT.I);
+   TT.sa = ai->ai_addr;
+ 
+-#ifdef __FreeBSD__
+-  // FreeBSD has no ICMP datagram socket. A raw socket needs root, and
+-  // allow.raw_sockets in a jail.
+-  sa->sa_family = ai->ai_family;
+-  TT.sock = socket(ai->ai_family, SOCK_RAW,
+-    len = (ai->ai_family == AF_INET) ? IPPROTO_ICMP : IPPROTO_ICMPV6);
+-  if (TT.sock == -1) {
+-    perror_msg("socket SOCK_RAW %x", len);
+-#else
+   // Open DGRAM socket
+   sa->sa_family = ai->ai_family;
+   TT.sock = socket(ai->ai_family, SOCK_DGRAM,
+     len = (ai->ai_family == AF_INET) ? IPPROTO_ICMP : IPPROTO_ICMPV6);
+   if (TT.sock == -1) {
+     perror_msg("socket SOCK_DGRAM %x", len);
+-#endif
+     if (errno == EACCES) {
+       fprintf(stderr, "Kernel bug workaround:\n"
++#ifdef __FreeBSD__
++        "sudo sysctl net.inet.icmp.ping_group_range='0 99999999'\n");
++#else
+         "echo 0 99999999 | sudo tee /proc/sys/net/ipv4/ping_group_range\n");
++#endif
+     }
+     xexit();
+   }
+ #ifdef __FreeBSD__
+-  // A FreeBSD raw IPv4 socket takes only the size of an IPv4 address.
++  // A FreeBSD ICMP socket of IPv4 takes only the size of an IPv4 address.
+   if (TT.I) xbind(TT.sock, sa, ai->ai_addrlen);
+ #else
+   if (TT.I) xbind(TT.sock, sa, sizeof(srcaddr));
+ #endif
+ 
++  len = 1;
+ #ifdef __FreeBSD__
+-  // The ttl is in the IP header of each reply. The socket cookie tags the
+-  // packets for ipfw(8), as the mark tags them for the Linux firewall.
+-  if (FLAG(m)) {
+-    len = TT.m;
+-    xsetsockopt(TT.sock, SOL_SOCKET, SO_USER_COOKIE, &len, sizeof(len));
+-  }
++  // FreeBSD takes IP_RECVTTL on an IPv4 socket only.
++  if (ai->ai_family == AF_INET)
++    xsetsockopt(TT.sock, IPPROTO_IP, IP_RECVTTL, &len, sizeof(len));
+ #else
+-  len = 1;
+   xsetsockopt(TT.sock, SOL_IP, IP_RECVTTL, &len, sizeof(len));
++#endif
+ 
+   if (FLAG(m)) {
+     len = TT.m;
+     xsetsockopt(TT.sock, SOL_SOCKET, SO_MARK, &len, sizeof(len));
+   }
+-#endif
+ 
+   if (TT.t) {
+     len = TT.t;
+@@ -323,7 +311,12 @@ void ping_main(void)
+     cmsg = CMSG_FIRSTHDR(&msg);
+     for (cmsg = CMSG_FIRSTHDR(&msg); cmsg; cmsg = CMSG_NXTHDR(&msg, cmsg)) {
+       if (cmsg->cmsg_level == IPPROTO_IP
++#ifdef __FreeBSD__
++        // The FreeBSD control message of the ttl has the type IP_RECVTTL.
++        && cmsg->cmsg_type == IP_RECVTTL) {
++#else
+         && cmsg->cmsg_type == IP_TTL) {
++#endif
+           ttl = *(uint8_t *)CMSG_DATA(cmsg);
+           break;
+       }
+diff --git a/toys/pending/dhcp.c b/toys/pending/dhcp.c
+index 1794f64..fdfad31 100644
+--- a/toys/pending/dhcp.c
++++ b/toys/pending/dhcp.c
+@@ -713,12 +713,9 @@ static int mode_app(void)
+     close(state->sockfd);
+     return -1;
+   }
+-  // FreeBSD has no SO_BINDTODEVICE: the socket gets replies on each interface.
+-#ifndef __FreeBSD__
+   xstrncpy(ifr.ifr_name, state->iface, IFNAMSIZ);
+   ifr.ifr_name[IFNAMSIZ -1] = '\0';
+   setsockopt(state->sockfd, SOL_SOCKET, SO_BINDTODEVICE, &ifr, sizeof(ifr));
+-#endif
+ 
+   memset(&addr, 0, sizeof(addr));
+   addr.sin_family = AF_INET;
+diff --git a/toys/pending/traceroute.c b/toys/pending/traceroute.c
+index e2c8a5e..9860235 100644
+--- a/toys/pending/traceroute.c
++++ b/toys/pending/traceroute.c
+@@ -170,17 +170,11 @@ static void set_flag_dr(int sock)
+ 
+ static void bind_to_interface(int sock)
+ {
+-#ifdef __FreeBSD__
+-  // FreeBSD has no socket bound to an interface.
+-  errno = EOPNOTSUPP;
+-  perror_msg("can't bind to interface %s", TT.iface);
+-#else
+   struct ifreq ifr;
+ 
+   snprintf(ifr.ifr_name, IFNAMSIZ, "%s", TT.iface);
+   if (setsockopt(sock, SOL_SOCKET, SO_BINDTODEVICE, &ifr, sizeof(ifr)))
+       perror_msg("can't bind to interface %s", TT.iface);
+-#endif
+ }
+ 
+ static void resolve_addr(char *host, int family, int type, int proto, void *sock)
+-- 
+2.50.1 (Apple Git-155)
+
