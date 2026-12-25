@@ -1,0 +1,190 @@
+From 068fe8f05a3e120361ef67f5ccfad29d7537b235 Mon Sep 17 00:00:00 2001
+From: AyeedShaikh <ayeedxec@gmail.com>
+Date: Sat, 24 Oct 2026 10:13:56 +0530
+Subject: [PATCH] logd: Read the AVC records of mac_sebsd(4) on FreeBSD
+
+On Linux, logd registers as the audit daemon and reads the AVC records
+of the kernel on a NETLINK_AUDIT socket.  FreeBSD netlink(4) has no
+NETLINK_AUDIT.  mac_sebsd(4) sends each AVC record as one message of the
+group "avc" of the generic netlink family "sebsd", with the text in the
+attribute SEBSD_NLA_TEXT.  On FreeBSD, ask the generic netlink
+controller for the ID of the group, join the group, and log the text of
+each record.  The record has no "audit(<time>:<serial>):" header, so
+logPrint() gives it the current time.
+
+The project freebsd-android-native carries this patch (ADR 0004,
+decision O16).
+---
+ logd/LogAudit.cpp | 123 ++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 123 insertions(+)
+
+diff --git a/logd/LogAudit.cpp b/logd/LogAudit.cpp
+index 372ccdd..8f8b0c3 100644
+--- a/logd/LogAudit.cpp
++++ b/logd/LogAudit.cpp
+@@ -28,6 +28,13 @@
+ #include <sys/uio.h>
+ #include <syslog.h>
+ 
++#if defined(__FreeBSD__)
++#include <linux/genetlink.h>
++#include <linux/netlink.h>
++#include <security/mac_sebsd/mac_sebsd.h>
++#include <sys/socket.h>
++#endif
++
+ #include <android-base/file.h>
+ #include <android-base/hex.h>
+ #include <android-base/logging.h>
+@@ -51,6 +58,84 @@ using android::base::GetBoolProperty;
+ 
+ static const char* kDecodedPathPrefix = "Decoded path for audit";
+ 
++#if defined(__FreeBSD__)
++// mac_sebsd(4) sends its AVC records to the group "avc" of the generic
++// netlink family "sebsd".  Each record is one message with the text in the
++// attribute SEBSD_NLA_TEXT.
++static constexpr size_t kSebsdMessageSize = 8192;
++
++// Calls fn for each attribute in [data, data + len).
++template <typename F>
++static void ForEachAttr(const char* data, size_t len, F fn) {
++    while (len >= NLA_HDRLEN) {
++        auto attr = reinterpret_cast<const nlattr*>(data);
++        if (attr->nla_len < NLA_HDRLEN || attr->nla_len > len) {
++            return;
++        }
++        fn(attr->nla_type & NLA_TYPE_MASK, data + NLA_HDRLEN, attr->nla_len - NLA_HDRLEN);
++        size_t next = NLA_ALIGN(attr->nla_len);
++        if (next >= len) {
++            return;
++        }
++        data += next;
++        len -= next;
++    }
++}
++
++// Asks the controller family for the ID of the group "avc".
++static int SebsdAvcGroup(int fd) {
++    struct {
++        nlmsghdr hdr;
++        genlmsghdr genl;
++        nlattr attr;
++        char name[GENL_NAMSIZ];
++    } request = {};
++    request.attr.nla_len = NLA_HDRLEN + sizeof(SEBSD_NL_FAMILY);
++    request.attr.nla_type = CTRL_ATTR_FAMILY_NAME;
++    strlcpy(request.name, SEBSD_NL_FAMILY, sizeof(request.name));
++    request.hdr.nlmsg_len = NLMSG_LENGTH(GENL_HDRLEN + NLA_ALIGN(request.attr.nla_len));
++    request.hdr.nlmsg_type = GENL_ID_CTRL;
++    request.hdr.nlmsg_flags = NLM_F_REQUEST;
++    request.genl.cmd = CTRL_CMD_GETFAMILY;
++    request.genl.version = 1;
++    if (TEMP_FAILURE_RETRY(send(fd, &request, request.hdr.nlmsg_len, 0)) < 0) {
++        return -1;
++    }
++
++    char reply[kSebsdMessageSize];
++    ssize_t n = TEMP_FAILURE_RETRY(recv(fd, reply, sizeof(reply), 0));
++    auto hdr = reinterpret_cast<const nlmsghdr*>(reply);
++    if (n < 0 || !NLMSG_OK(hdr, static_cast<size_t>(n)) || hdr->nlmsg_type != GENL_ID_CTRL ||
++        hdr->nlmsg_len < NLMSG_HDRLEN + GENL_HDRLEN) {
++        return -1;
++    }
++    // CTRL_ATTR_MCAST_GROUPS holds one nested attribute for each group.
++    int group = -1;
++    ForEachAttr(reply + NLMSG_HDRLEN + GENL_HDRLEN, hdr->nlmsg_len - NLMSG_HDRLEN - GENL_HDRLEN,
++                [&group](uint16_t type, const char* groups, size_t groups_len) {
++        if (type != CTRL_ATTR_MCAST_GROUPS) {
++            return;
++        }
++        ForEachAttr(groups, groups_len, [&group](uint16_t, const char* fields, size_t fields_len) {
++            std::string name;
++            uint32_t id = 0;
++            ForEachAttr(fields, fields_len, [&name, &id](uint16_t field, const char* data,
++                                                         size_t len) {
++                if (field == CTRL_ATTR_MCAST_GRP_NAME) {
++                    name.assign(data, strnlen(data, len));
++                } else if (field == CTRL_ATTR_MCAST_GRP_ID && len >= sizeof(id)) {
++                    memcpy(&id, data, sizeof(id));
++                }
++            });
++            if (name == SEBSD_NL_GROUP) {
++                group = id;
++            }
++        });
++    });
++    return group;
++}
++#endif
++
+ LogAudit::LogAudit(LogBuffer* buf, int fdDmesg)
+     : SocketListener(getLogSocket(), false),
+       logbuf(buf),
+@@ -90,6 +175,29 @@ bool LogAudit::onDataAvailable(SocketClient* cli) {
+         initialized = true;
+     }
+ 
++#if defined(__FreeBSD__)
++    char buf[kSebsdMessageSize];
++    ssize_t n = TEMP_FAILURE_RETRY(recv(cli->getSocket(), buf, sizeof(buf), 0));
++    if (n < 0) {
++        SLOGE("Failed on recv with error: %s", strerror(errno));
++        return false;
++    }
++    auto hdr = reinterpret_cast<const nlmsghdr*>(buf);
++    if (!NLMSG_OK(hdr, static_cast<size_t>(n)) || hdr->nlmsg_len < NLMSG_HDRLEN + GENL_HDRLEN) {
++        return true;
++    }
++    ForEachAttr(buf + NLMSG_HDRLEN + GENL_HDRLEN, hdr->nlmsg_len - NLMSG_HDRLEN - GENL_HDRLEN,
++                [this](uint16_t type, const char* data, size_t len) {
++        if (type != SEBSD_NLA_TEXT) {
++            return;
++        }
++        std::string text(data, strnlen(data, len));
++        if (logPrint("%s", text.c_str()) >= 0) {
++            logDecodedPath(text);
++        }
++    });
++    return true;
++#else
+     struct audit_message rep;
+ 
+     rep.nlh.nlmsg_type = 0;
+@@ -106,6 +214,7 @@ bool LogAudit::onDataAvailable(SocketClient* cli) {
+     }
+ 
+     return true;
++#endif
+ }
+ 
+ static inline bool hasMetadata(char* str, int str_len) {
+@@ -448,6 +557,19 @@ int LogAudit::log(char* buf, size_t len) {
+ }
+ 
+ int LogAudit::getLogSocket() {
++#if defined(__FreeBSD__)
++    int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_GENERIC);
++    if (fd < 0) {
++        return fd;
++    }
++    int group = SebsdAvcGroup(fd);
++    if (group < 0 ||
++        setsockopt(fd, SOL_NETLINK, NETLINK_ADD_MEMBERSHIP, &group, sizeof(group)) < 0) {
++        close(fd);
++        fd = -1;
++    }
++    return fd;
++#else
+     int fd = audit_open();
+     if (fd < 0) {
+         return fd;
+@@ -457,4 +579,5 @@ int LogAudit::getLogSocket() {
+         fd = -1;
+     }
+     return fd;
++#endif
+ }
+-- 
+2.50.1 (Apple Git-155)
+

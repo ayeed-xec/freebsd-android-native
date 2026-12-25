@@ -99,7 +99,7 @@ set(BIONIC_TEST_SRCS utils.cpp buffer_tests.cpp stack_protector_test_helper.cpp 
     stdio_ext_test.cpp sys_statvfs_test.cpp sys_sysmacros_test.cpp
     iconv_test.cpp utmp_test.cpp
     system_properties_test.cpp eventfd_test.cpp
-    sys_socket_cred_test.cpp
+    sys_socket_cred_test.cpp selinux_mapping_test.cpp
     system_properties_test2.cpp time_test.cpp unistd_test.cpp)
 list(TRANSFORM BIONIC_TEST_SRCS PREPEND "${BIONIC_TESTS}/")
 # The part of libBionicLoaderTests that the dynamic suite builds, and

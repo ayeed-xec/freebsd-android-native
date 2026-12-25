@@ -1,0 +1,109 @@
+From 9ebd43919d1de6dd673113f89c8bcc4568f7d980 Mon Sep 17 00:00:00 2001
+From: AyeedShaikh <ayeedxec@gmail.com>
+Date: Sat, 24 Oct 2026 10:13:56 +0530
+Subject: [PATCH] toybox: Use libselinux for the process labels in ps and tar
+ on FreeBSD
+
+FreeBSD has no /proc/<pid>/attr.  ps -Z reads attr/current of each
+process, and tar --selinux writes the label of each file to
+/proc/self/attr/fscreate before it makes the file.  On FreeBSD, ps gets
+the label with getpidcon() through the new lsm_get_pid_context(), and
+tar sets and clears the label with lsm_set_create(), which is
+setfscreatecon().  The label of a process is the label of all its
+threads, so ps -T shows the label of the process.
+
+The project freebsd-android-native carries this patch (ADR 0004,
+decision O16).
+---
+ lib/lsm.h        |  8 ++++++++
+ toys/posix/ps.c  | 12 ++++++++++++
+ toys/posix/tar.c | 10 ++++++++++
+ 3 files changed, 30 insertions(+)
+
+diff --git a/lib/lsm.h b/lib/lsm.h
+index 88bf347..00f3102 100644
+--- a/lib/lsm.h
++++ b/lib/lsm.h
+@@ -9,6 +9,7 @@
+ #define is_selinux_enabled() 0
+ #define setfscreatecon(...) (-1)
+ #define getcon(...) (-1)
++#define getpidcon(...) (-1)
+ #define getfilecon(...) (-1)
+ #define lgetfilecon(...) (-1)
+ #define fgetfilecon(...) (-1)
+@@ -60,6 +61,13 @@ static inline char *lsm_context(void)
+   return ok ? result : strdup("?");
+ }
+ 
++// Fetch the lsm context of process pid
++static inline int lsm_get_pid_context(pid_t pid, char **context)
++{
++  if (CFG_TOYBOX_SMACK) return -1;
++  else return getpidcon(pid, context);
++}
++
+ // Set default label to apply to newly created stuff (NULL to clear it)
+ static inline int lsm_set_create(char *context)
+ {
+diff --git a/toys/posix/ps.c b/toys/posix/ps.c
+index 86cd219..1fec2df 100644
+--- a/toys/posix/ps.c
++++ b/toys/posix/ps.c
+@@ -973,6 +973,18 @@ static int get_ps(struct dirtree *new)
+         if (strstart(&s, "/dev/")) memmove(buf, s, len -= 4);
+       }
+ 
++#ifdef __FreeBSD__
++    // FreeBSD has no attr/current: the label is the process label.
++    } else if (j==2) {
++      if (!lsm_get_pid_context(*slot, &s)) {
++        if ((i = strlen(s))<len) len = i;
++        else len--;
++        memcpy(buf, s, len);
++        free(s);
++      } else len = 0;
++      buf[len] = 0;
++#endif
++
+     // For the rest, the data we want is in a file we can just read.
+     } else {
+       int temp = 0;
+diff --git a/toys/posix/tar.c b/toys/posix/tar.c
+index 17bf9d9..0628d40 100644
+--- a/toys/posix/tar.c
++++ b/toys/posix/tar.c
+@@ -753,10 +753,16 @@ static void unpack_tar(char *first)
+           if ((FLAG(selinux) && !(FLAG(t)|FLAG(O)))
+               && strstart(&pp, "security.selinux="))
+           {
++#ifdef __FreeBSD__
++            // No /proc/self/attr: sefd is 0 while the attribute is set.
++            if (-1==(sefd = lsm_set_create(pp)))
++              perror_msg("setfscreatecon %s", pp);
++#else
+             i = strlen(pp);
+             sefd = xopen("/proc/self/attr/fscreate", O_WRONLY|WARN_ONLY);
+             if (sefd==-1 ||  i!=write(sefd, pp, i))
+               perror_msg("setfscreatecon %s", pp);
++#endif
+           } else if (strstart(&pp, "path=")) freedup(&TT.hdr.name, pp);
+           // legacy sparse format circa 2005
+           else if (strstart(&pp, "GNU.sparse.name=")) freedup(&TT.hdr.name, pp);
+@@ -970,9 +976,13 @@ static void unpack_tar(char *first)
+ 
+ done:
+     if (sefd != -1) {
++#ifdef __FreeBSD__
++      lsm_set_create(0);
++#else
+       // zero length write resets fscreate context to default
+       (void)write(sefd, 0, 0);
+       close(sefd);
++#endif
+       sefd = -1;
+     }
+     free(TT.hdr.name);
+-- 
+2.50.1 (Apple Git-155)
+

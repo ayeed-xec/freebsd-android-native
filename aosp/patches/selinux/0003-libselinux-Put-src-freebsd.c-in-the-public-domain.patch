@@ -1,0 +1,68 @@
+From 2229c2e7cc3581f7d80166d50c8915b3b1c95885 Mon Sep 17 00:00:00 2001
+From: AyeedShaikh <ayeedxec@gmail.com>
+Date: Sat, 24 Oct 2026 20:11:37 +0530
+Subject: [PATCH] libselinux: Put src/freebsd.c in the public domain
+
+The rest of libselinux is public domain software (LICENSE), and the
+owner of the FreeBSD backend chose the same for src/freebsd.c on
+2026-10-24.  Replace the BSD-2-Clause header with the form of the other
+files of libselinux: the file name, what the file does, an author line,
+and the public domain statement of LICENSE.  The code does not change.
+
+The project freebsd-android-native carries this patch (ADR 0004,
+decision O16).
+---
+ libselinux/src/freebsd.c | 32 ++++++--------------------------
+ 1 file changed, 6 insertions(+), 26 deletions(-)
+
+diff --git a/libselinux/src/freebsd.c b/libselinux/src/freebsd.c
+index 7871cd8..8e39bd0 100644
+--- a/libselinux/src/freebsd.c
++++ b/libselinux/src/freebsd.c
+@@ -1,37 +1,17 @@
+ /*
+- * Copyright (c) 2026 Ayeed Shaikh <Ayeed.AI10@race.reva.edu.in>
++ * freebsd.c
+  *
+- * SPDX-License-Identifier: BSD-2-Clause
+- *
+- * Redistribution and use in source and binary forms, with or without
+- * modification, are permitted provided that the following conditions
+- * are met:
+- * 1. Redistributions of source code must retain the above copyright
+- *    notice, this list of conditions and the following disclaimer.
+- * 2. Redistributions in binary form must reproduce the above copyright
+- *    notice, this list of conditions and the following disclaimer in the
+- *    documentation and/or other materials provided with the distribution.
+- *
+- * THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
+- * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+- * ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
+- * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+- * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
+- * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+- * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+- * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+- * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
+- * SUCH DAMAGE.
+- */
+-
+-/*
+  * The FreeBSD backend of libselinux, on mac_sebsd(4).  The kernel gives
+  * its state in the sysctl tree security.mac.sebsd, the security server
+  * through mac_syscall(2), the status page and the policy load through
+  * /dev/sebsd, and the context of a process through mac(3).  A mac(3)
+  * label separates its elements with ',', so it writes each ',' of a
+  * context as '+'.
++ *
++ * Author: Ayeed Shaikh <Ayeed.AI10@race.reva.edu.in>
++ *
++ * This file is public domain software, i.e. not copyrighted, as the rest
++ * of libselinux (LICENSE).
+  */
+ 
+ #ifdef __FreeBSD__
+-- 
+2.50.1 (Apple Git-155)
+

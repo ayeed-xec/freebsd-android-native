@@ -1,0 +1,58 @@
+From 48d1a8c69abb8654a1adab8800ee269c7576db1b Mon Sep 17 00:00:00 2001
+From: AyeedShaikh <ayeedxec@gmail.com>
+Date: Sat, 24 Oct 2026 10:13:56 +0530
+Subject: [PATCH] init: Write the AVC records of libselinux to the kernel log
+ on FreeBSD
+
+init sends the user-space AVC records of libselinux to the audit daemon
+on a NETLINK_AUDIT socket.  FreeBSD netlink(4) has no NETLINK_AUDIT, so
+the socket call fails and init loses each record with no message.  On
+FreeBSD, write the AVC records with KernelLogger, as the other messages
+of libselinux.
+
+The project freebsd-android-native carries this patch (ADR 0004,
+decision O16).
+---
+ init/selinux.cpp | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/init/selinux.cpp b/init/selinux.cpp
+index 4baf9a4..67bc0d0 100644
+--- a/init/selinux.cpp
++++ b/init/selinux.cpp
+@@ -442,6 +442,7 @@ void SelinuxSetEnforcement() {
+ 
+ constexpr size_t kKlogMessageSize = 1024;
+ 
++#if !defined(__FreeBSD__)
+ void SelinuxAvcLog(char* buf) {
+     struct NetlinkMessage {
+         nlmsghdr hdr;
+@@ -460,6 +461,7 @@ void SelinuxAvcLog(char* buf) {
+ 
+     TEMP_FAILURE_RETRY(send(fd.get(), &request, sizeof(request), 0));
+ }
++#endif
+ 
+ int RestoreconIfExists(const char* path, unsigned int flags) {
+     if (access(path, F_OK) != 0 && errno == ENOENT) {
+@@ -529,11 +531,16 @@ int SelinuxKlogCallback(int type, const char* fmt, ...) {
+         buf[str_len - 1] = '\0';
+     }
+ 
++#if defined(__FreeBSD__)
++    // FreeBSD has no NETLINK_AUDIT, so the AVC records go to the kernel log too.
++    android::base::KernelLogger(android::base::MAIN, severity, "selinux", nullptr, 0, buf);
++#else
+     if (type == SELINUX_AVC) {
+         SelinuxAvcLog(buf);
+     } else {
+         android::base::KernelLogger(android::base::MAIN, severity, "selinux", nullptr, 0, buf);
+     }
++#endif
+     return 0;
+ }
+ 
+-- 
+2.50.1 (Apple Git-155)
+

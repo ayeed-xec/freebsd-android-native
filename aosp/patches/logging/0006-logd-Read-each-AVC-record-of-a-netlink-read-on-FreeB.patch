@@ -1,0 +1,83 @@
+From 0697cbcff5757cdbcc62cdb43c2a8ab18ae4f053 Mon Sep 17 00:00:00 2001
+From: AyeedShaikh <ayeedxec@gmail.com>
+Date: Sat, 24 Oct 2026 14:46:08 +0530
+Subject: [PATCH] logd: Read each AVC record of a netlink read on FreeBSD
+
+FreeBSD netlink(4) keeps no message boundaries for the reader.  One read
+gives each queued message that fits in the buffer, and it cuts a message
+only when the first message does not fit.  logd logged only the first
+AVC record of each read and dropped the other records with no message.
+A burst of denials at boot then lost most of its records.
+
+On FreeBSD, read with recvmsg(2), and log each record of the read with
+NLMSG_OK() and NLMSG_NEXT().  When the kernel cuts a record (MSG_TRUNC),
+log one warning and drop the record.
+
+The project freebsd-android-native carries this patch (ADR 0004,
+decision O16).
+---
+ logd/LogAudit.cpp | 40 ++++++++++++++++++++++++++++------------
+ 1 file changed, 28 insertions(+), 12 deletions(-)
+
+diff --git a/logd/LogAudit.cpp b/logd/LogAudit.cpp
+index 8f8b0c3..c3462c9 100644
+--- a/logd/LogAudit.cpp
++++ b/logd/LogAudit.cpp
+@@ -176,26 +176,42 @@ bool LogAudit::onDataAvailable(SocketClient* cli) {
+     }
+ 
+ #if defined(__FreeBSD__)
++    // A read of a netlink(4) socket gives each queued record that fits in
++    // the buffer.  It cuts a record only when the first one does not fit.
+     char buf[kSebsdMessageSize];
+-    ssize_t n = TEMP_FAILURE_RETRY(recv(cli->getSocket(), buf, sizeof(buf), 0));
++    struct iovec iov = {buf, sizeof(buf)};
++    struct msghdr msg = {};
++    msg.msg_iov = &iov;
++    msg.msg_iovlen = 1;
++    ssize_t n = TEMP_FAILURE_RETRY(recvmsg(cli->getSocket(), &msg, 0));
+     if (n < 0) {
+         SLOGE("Failed on recv with error: %s", strerror(errno));
+         return false;
+     }
+-    auto hdr = reinterpret_cast<const nlmsghdr*>(buf);
+-    if (!NLMSG_OK(hdr, static_cast<size_t>(n)) || hdr->nlmsg_len < NLMSG_HDRLEN + GENL_HDRLEN) {
++    if (msg.msg_flags & MSG_TRUNC) {
++        SLOGW("Dropped an AVC record longer than %zu bytes", sizeof(buf));
+         return true;
+     }
+-    ForEachAttr(buf + NLMSG_HDRLEN + GENL_HDRLEN, hdr->nlmsg_len - NLMSG_HDRLEN - GENL_HDRLEN,
+-                [this](uint16_t type, const char* data, size_t len) {
+-        if (type != SEBSD_NLA_TEXT) {
+-            return;
+-        }
+-        std::string text(data, strnlen(data, len));
+-        if (logPrint("%s", text.c_str()) >= 0) {
+-            logDecodedPath(text);
++    // NLMSG_NEXT() steps over the padding of each message.  Count the
++    // padding of the last one too, so that left cannot wrap.
++    size_t left = NLMSG_ALIGN(static_cast<size_t>(n));
++    for (auto hdr = reinterpret_cast<nlmsghdr*>(buf); NLMSG_OK(hdr, left);
++         hdr = NLMSG_NEXT(hdr, left)) {
++        if (hdr->nlmsg_len < NLMSG_HDRLEN + GENL_HDRLEN) {
++            continue;
+         }
+-    });
++        ForEachAttr(reinterpret_cast<const char*>(hdr) + NLMSG_HDRLEN + GENL_HDRLEN,
++                    hdr->nlmsg_len - NLMSG_HDRLEN - GENL_HDRLEN,
++                    [this](uint16_t type, const char* data, size_t len) {
++            if (type != SEBSD_NLA_TEXT) {
++                return;
++            }
++            std::string text(data, strnlen(data, len));
++            if (logPrint("%s", text.c_str()) >= 0) {
++                logDecodedPath(text);
++            }
++        });
++    }
+     return true;
+ #else
+     struct audit_message rep;
+-- 
+2.50.1 (Apple Git-155)
+

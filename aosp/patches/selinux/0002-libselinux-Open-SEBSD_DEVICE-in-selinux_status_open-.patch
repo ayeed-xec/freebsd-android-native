@@ -1,0 +1,43 @@
+From f3d82bc28b706bfb74adf55cdac9eb302f901be7 Mon Sep 17 00:00:00 2001
+From: AyeedShaikh <ayeedxec@gmail.com>
+Date: Sat, 24 Oct 2026 14:46:08 +0530
+Subject: [PATCH] libselinux: Open SEBSD_DEVICE in selinux_status_open() on
+ FreeBSD
+
+On FreeBSD, selinux_status_open() opened the literal path "/dev/sebsd".
+Use SEBSD_DEVICE of <security/mac_sebsd/mac_sebsd.h>, as src/freebsd.c
+does, so that the two files get the path of the device from the same
+header.
+
+The project freebsd-android-native carries this patch (ADR 0004,
+decision O16).
+---
+ libselinux/src/sestatus.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/libselinux/src/sestatus.c b/libselinux/src/sestatus.c
+index e6e3b90..c9c7094 100644
+--- a/libselinux/src/sestatus.c
++++ b/libselinux/src/sestatus.c
+@@ -13,6 +13,9 @@
+ #include <sys/stat.h>
+ #include <sys/types.h>
+ #include <unistd.h>
++#ifdef __FreeBSD__
++#include <security/mac_sebsd/mac_sebsd.h>
++#endif
+ #include "avc_internal.h"
+ #include "policy.h"
+ 
+@@ -300,7 +303,7 @@ int selinux_status_open(int fallback)
+ 		return -1;
+ 
+ #ifdef __FreeBSD__
+-	fd = open("/dev/sebsd", O_RDONLY | O_CLOEXEC);
++	fd = open(SEBSD_DEVICE, O_RDONLY | O_CLOEXEC);
+ #else
+ 	snprintf(path, sizeof(path), "%s/status", selinux_mnt);
+ 	fd = open(path, O_RDONLY | O_CLOEXEC);
+-- 
+2.50.1 (Apple Git-155)
+
