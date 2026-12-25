@@ -37,4 +37,3 @@
 #
 # Tests that call GTEST_SKIP() on FreeBSD are not listed here.
 
-TestUtilsTest.VerifyRunningWithScudo  abi:anon-vma-name  Scudo now runs, but FreeBSD has no names for anonymous memory. The test requires [anon:scudo:...] names in /proc/self/maps (register row X2).
