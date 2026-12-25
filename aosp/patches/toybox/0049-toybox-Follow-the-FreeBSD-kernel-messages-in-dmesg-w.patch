@@ -1,0 +1,89 @@
+From 7a35f925e18293c36e7c93bc7c1cdd2b1493e14e Mon Sep 17 00:00:00 2001
+From: AyeedShaikh <ayeedxec@gmail.com>
+Date: Sat, 31 Oct 2026 04:24:49 +0530
+Subject: [PATCH] toybox: Follow the FreeBSD kernel messages in dmesg -w and
+ set -n
+
+FreeBSD had no follow reader of the kernel message buffer and no
+console log level, so dmesg -w and -W read the buffer once, and -n
+failed. The fork kernel now has /dev/msgbuf and the sysctl
+kern.console_loglevel (K52).
+
+dmesg -w reads /dev/msgbuf: each read gives whole lines in the
+syslog(2) form and blocks for new lines. dmesg -W first reads the
+lines that are there without blocking and skips them. dmesg -n writes
+kern.console_loglevel, which takes 1 to 8 as on Linux. Without -w and
+-W, dmesg reads the kern.msgbuf sysctl as before.
+---
+ toys/lsb/dmesg.c | 33 ++++++++++++++++++++++++++++++++-
+ 1 file changed, 32 insertions(+), 1 deletion(-)
+
+diff --git a/toys/lsb/dmesg.c b/toys/lsb/dmesg.c
+index 4a3b282..bc54ba1 100644
+--- a/toys/lsb/dmesg.c
++++ b/toys/lsb/dmesg.c
+@@ -116,6 +116,7 @@ static void format_message(char *msg, int new)
+   xputs(text);
+ }
+ 
++#ifndef __FreeBSD__
+ static int xklogctl(int type, char *buf, int len)
+ {
+   int rc = klogctl(type, buf, len);
+@@ -124,6 +125,7 @@ static int xklogctl(int type, char *buf, int len)
+ 
+   return rc;
+ }
++#endif
+ 
+ static void dmesg_cleanup(void)
+ {
+@@ -177,7 +179,27 @@ void dmesg_main(void)
+ 
+ klogctl_mode:
+ #ifdef __FreeBSD__
+-    // FreeBSD's kernel message buffer is the kern.msgbuf sysctl.
++    // /dev/msgbuf of the FreeBSD fork follows the kernel message buffer. Each
++    // read gives whole lines in the syslog(2) form, and blocks for new ones.
++    if (FLAG(w) || FLAG(W)) {
++      char msg[8193];
++      int fd = xopen("/dev/msgbuf", O_RDONLY|O_NONBLOCK*FLAG(W)), len;
++
++      // -W prints only new lines: skip the lines that are there now.
++      if (FLAG(W)) {
++        while (read(fd, msg, sizeof(msg)) > 0);
++        if (fcntl(fd, F_SETFL, 0)) perror_exit("/dev/msgbuf");
++      }
++      while ((len = read(fd, msg, sizeof(msg)-1)) > 0) {
++        msg[len] = 0;
++        for (from = msg; (end = strchr(from, '\n')); from = end+1) {
++          *end = 0;
++          format_message(from, 0);
++        }
++      }
++      perror_exit("/dev/msgbuf");
++    }
++    // Without -w and -W, the kern.msgbuf sysctl gives the whole buffer.
+     {
+       size_t len = 0;
+ 
+@@ -209,7 +231,16 @@ klogctl_mode:
+ 
+ no_output:
+   // Set the log level?
++#ifdef __FreeBSD__
++  if (FLAG(n)) {
++    int level = TT.n;
++
++    if (sysctlbyname("kern.console_loglevel", 0, 0, &level, sizeof(level)))
++      perror_exit("-n %d", level);
++  }
++#else
+   if (FLAG(n)) xklogctl(8, 0, TT.n);
++#endif
+ 
+   // Clear the buffer?
+ #ifdef __FreeBSD__
+-- 
+2.50.1 (Apple Git-155)
+

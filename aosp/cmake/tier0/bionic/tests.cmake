@@ -96,7 +96,8 @@ set(BIONIC_TEST_SRCS utils.cpp buffer_tests.cpp stack_protector_test_helper.cpp 
     setjmp_test.cpp signal_test.cpp stdio_test.cpp string_test.cpp
     stack_protector_test.cpp sys_epoll_test.cpp sys_mman_test.cpp
     sys_select_test.cpp sys_sysinfo_test.cpp sys_xattr_test.cpp
-    stdio_ext_test.cpp sys_statvfs_test.cpp sys_sysmacros_test.cpp
+    stdio_ext_test.cpp sys_stat_test.cpp sys_statvfs_test.cpp
+    sys_sysmacros_test.cpp
     iconv_test.cpp utmp_test.cpp
     system_properties_test.cpp eventfd_test.cpp
     sys_socket_cred_test.cpp

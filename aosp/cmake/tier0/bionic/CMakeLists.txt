@@ -852,11 +852,16 @@ if(BUILTINS_LIB)
 endif()
 
 # abi_check: the probe gets the FreeBSD values from the FreeBSD sysroot,
-# and abi_check.c must compile against the bionic-freebsd headers.
+# and abi_check.c must compile against the bionic-freebsd headers.  The
+# fork's kernel headers that differ from a stock /usr/include come first
+# (libc/kernel/freebsd/README.md).
+set(FORK_INCLUDE "${LIBC}/kernel/freebsd/include")
+file(GLOB FORK_HEADERS "${FORK_INCLUDE}/sys/*.h")
 add_custom_command(OUTPUT "${GEN}/abi_check.c"
-    COMMAND "${HOST_CC}" -Wall -o "${GEN}/abi_probe" "${PARITY}/abi_probe.c"
+    COMMAND "${HOST_CC}" -Wall -I "${FORK_INCLUDE}" -o "${GEN}/abi_probe"
+        "${PARITY}/abi_probe.c"
     COMMAND "${GEN}/abi_probe" > "${GEN}/abi_check.c"
-    DEPENDS "${PARITY}/abi_probe.c"
+    DEPENDS "${PARITY}/abi_probe.c" ${FORK_HEADERS}
     VERBATIM)
 add_library(abi_check OBJECT "${GEN}/abi_check.c")
 soong_cc(abi_check)

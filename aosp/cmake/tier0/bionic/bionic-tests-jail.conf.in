@@ -35,7 +35,9 @@
 #
 # As on a device, dmesg reads the kernel message buffer and a program can
 # lock its memory, within RLIMIT_MEMLOCK: allow.read_msgbuf and
-# allow.mlock.
+# allow.mlock.  Rules unhide /dev/msgbuf, which dmesg -w follows, and
+# /dev/rtc and /dev/rtc0 at mode 0400, which hwclock reads.  Without
+# allow.settime a write of the clock gives EPERM.
 #
 # devfs cannot hold a directory that a program makes, so /dev/__properties__
 # and /dev/socket are devfs symbolic links into a tmpfs at /mnt/dev.  The
@@ -104,6 +106,11 @@ bionic_tests {
 	exec.prestart += "devfs -m $path/dev rule apply path __properties__ \
 	    unhide";
 	exec.prestart += "devfs -m $path/dev rule apply path socket unhide";
+	exec.prestart += "devfs -m $path/dev rule apply path msgbuf unhide";
+	exec.prestart += "devfs -m $path/dev rule apply path rtc unhide \
+	    mode 0400";
+	exec.prestart += "devfs -m $path/dev rule apply path rtc0 unhide \
+	    mode 0400";
 	exec.prestart += "devfs -m $path/dev rule apply path stdin hide";
 	exec.prestart += "devfs -m $path/dev rule apply path stdout hide";
 	exec.prestart += "devfs -m $path/dev rule apply path stderr hide";

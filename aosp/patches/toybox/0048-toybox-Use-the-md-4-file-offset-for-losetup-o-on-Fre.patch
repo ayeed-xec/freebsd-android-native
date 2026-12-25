@@ -1,0 +1,73 @@
+From 581b55bd7d728a7f98e105afb41dbdf812c0907a Mon Sep 17 00:00:00 2001
+From: AyeedShaikh <ayeedxec@gmail.com>
+Date: Sat, 31 Oct 2026 04:17:07 +0530
+Subject: [PATCH] toybox: Use the md(4) file offset for losetup -o on FreeBSD
+
+The fork kernel of FreeBSD takes an offset into the file of a vnode
+md(4) disk with MD_OFFSET. losetup -o gave "no offset in md(4)".
+
+Attach with MD_OFFSET and md_offset for -o. Without -S, the size is
+the file size less the offset. The kernel gives EINVAL for an offset
+that is not a multiple of the sector size, or past the end of the
+file. The status line shows the offset as on Linux, and -c resizes
+to the file size less the offset.
+---
+ toys/other/losetup.c | 17 ++++++++++-------
+ 1 file changed, 10 insertions(+), 7 deletions(-)
+
+diff --git a/toys/other/losetup.c b/toys/other/losetup.c
+index 7ce2ac6..96e1067 100644
+--- a/toys/other/losetup.c
++++ b/toys/other/losetup.c
+@@ -54,8 +54,8 @@ GLOBALS(
+ 
+ #ifdef __FreeBSD__
+ // The loop devices of FreeBSD are the vnode disks of md(4), /dev/mdN, which
+-// the ioctls of /dev/mdctl attach, query, resize and detach. md(4) has no
+-// offset into the file.
++// the ioctls of /dev/mdctl attach, query, resize and detach. MD_OFFSET gives
++// the offset into the file, a multiple of the sector size.
+ static int loopback_setup(char *device, char *file)
+ {
+   struct md_ioctl md;
+@@ -74,14 +74,15 @@ static int loopback_setup(char *device, char *file)
+   }
+ 
+   if (file) {
+-    if (TT.o) error_exit("no offset in md(4)");
+     xstat(file, &st);
+     if (!(s = xabspath(file, ABS_PATH))) perror_exit("%s", file);
+     xstrncpy(name, s, sizeof(toybuf)/2);
+     free(s);
+     md.md_type = MD_VNODE;
+     md.md_options = (FLAG(r) ? MD_READONLY : 0) | (device ? 0 : MD_AUTOUNIT);
+-    md.md_mediasize = TT.S ? TT.S : st.st_size;
++    if (TT.o) md.md_options |= MD_OFFSET;
++    md.md_offset = TT.o;
++    md.md_mediasize = TT.S ? TT.S : st.st_size - TT.o;
+     if (ioctl(cfd, MDIOCATTACH, &md))
+       perror_exit("%s=%s", device ? device : "-f", file);
+     if (FLAG(s)) printf("/dev/md%u\n", md.md_unit);
+@@ -103,14 +104,16 @@ static int loopback_setup(char *device, char *file)
+     // MDIOCDETACH and MDIOCRESIZE refuse the options that MDIOCQUERY gives,
+     // such as MD_READONLY, and MDIOCDETACH also a size.
+     md.md_options = 0;
+-    md.md_mediasize = FLAG(d) ? 0 : st.st_size;
++    md.md_mediasize = FLAG(d) ? 0 : st.st_size - md.md_offset;
+     if (ioctl(cfd, FLAG(d) ? MDIOCDETACH : MDIOCRESIZE, &md))
+       perror_msg_raw(device);
+   } else {
+     xprintf("%s: [%lld]:%llu (%s)", device, (long long)st.st_dev,
+       (unsigned long long)st.st_ino, name);
+-    if (md.md_mediasize != st.st_size) xprintf(", sizelimit %llu",
+-      (unsigned long long)md.md_mediasize);
++    if (md.md_offset) xprintf(", offset %llu",
++      (unsigned long long)md.md_offset);
++    if (md.md_mediasize != st.st_size - md.md_offset)
++      xprintf(", sizelimit %llu", (unsigned long long)md.md_mediasize);
+     xputc('\n');
+   }
+   close(cfd);
+-- 
+2.50.1 (Apple Git-155)
+
