@@ -1,0 +1,71 @@
+From 751ec69fc540c5c5bdd2f90359be131ba744b8eb Mon Sep 17 00:00:00 2001
+From: AyeedShaikh <ayeedxec@gmail.com>
+Date: Mon, 2 Nov 2026 19:34:37 +0000
+Subject: [PATCH] [libc] Add the FreeBSD branch of the OSUtil io utils
+
+The OSUtil layer has no FreeBSD branch.  On FreeBSD, io.h takes the
+baremetal branch, whose header needs include/llvm-libc-types/ssize_t.h,
+and the Android copy of llvm-libc does not have that file.  So the test
+framework (test/UnitTest/TestLogger.cpp) does not compile, and
+llvmlibc_tests does not build for bionic on FreeBSD.
+
+Add a FreeBSD branch.  Its write_to_stderr() writes to file descriptor 2
+with write(2) of the system C library.  An overlay build of llvm-libc
+already calls the system C library, for example free() in
+src/__support/CPP/new.cpp.
+
+The project freebsd-android-native carries this patch (item T5 of
+ADR 0004, section 8).
+---
+ src/__support/OSUtil/freebsd/io.h | 25 +++++++++++++++++++++++++
+ src/__support/OSUtil/io.h         |  2 ++
+ 2 files changed, 27 insertions(+)
+ create mode 100644 src/__support/OSUtil/freebsd/io.h
+
+diff --git a/src/__support/OSUtil/freebsd/io.h b/src/__support/OSUtil/freebsd/io.h
+new file mode 100644
+index 0000000..f218f6a
+--- /dev/null
++++ b/src/__support/OSUtil/freebsd/io.h
+@@ -0,0 +1,25 @@
++//===------------- FreeBSD implementation of IO utils -----------*- C++ -*-===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++
++#ifndef LLVM_LIBC_SRC___SUPPORT_OSUTIL_FREEBSD_IO_H
++#define LLVM_LIBC_SRC___SUPPORT_OSUTIL_FREEBSD_IO_H
++
++#include "src/__support/CPP/string_view.h"
++#include "src/__support/macros/config.h"
++
++#include <unistd.h> // For write.
++
++namespace LIBC_NAMESPACE_DECL {
++
++LIBC_INLINE void write_to_stderr(cpp::string_view msg) {
++  ::write(2 /* stderr */, msg.data(), msg.size());
++}
++
++} // namespace LIBC_NAMESPACE_DECL
++
++#endif // LLVM_LIBC_SRC___SUPPORT_OSUTIL_FREEBSD_IO_H
+diff --git a/src/__support/OSUtil/io.h b/src/__support/OSUtil/io.h
+index 66af31f..cc871fc 100644
+--- a/src/__support/OSUtil/io.h
++++ b/src/__support/OSUtil/io.h
+@@ -17,6 +17,8 @@
+ #include "darwin/io.h"
+ #elif defined(__linux__)
+ #include "linux/io.h"
++#elif defined(__FreeBSD__)
++#include "freebsd/io.h"
+ #elif defined(__Fuchsia__)
+ #include "fuchsia/io.h"
+ #elif defined(_WIN32)
+-- 
+2.56.0
+

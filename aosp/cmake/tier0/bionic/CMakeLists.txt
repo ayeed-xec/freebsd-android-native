@@ -347,7 +347,6 @@ libc_objects(libc_freebsd_port
         "${LIBC}/arch-arm64/bionic/syscall.S"
         "${LIBC}/arch-arm64/bionic/vfork.S"
         "${LIBC}/bionic/freebsd/__set_errno_from_freebsd.c"
-        "${LIBC}/bionic/freebsd/bsearch.c"
         "${LIBC}/bionic/freebsd/capability.c"
         "${LIBC}/bionic/freebsd/elf_aux_info.cpp"
         "${LIBC}/bionic/freebsd/getdents.c"
@@ -365,7 +364,6 @@ libc_objects(libc_freebsd_port
         "${LIBC}/bionic/freebsd/prctl.c"
         "${LIBC}/bionic/freebsd/priority.c"
         "${LIBC}/bionic/freebsd/prlimit.c"
-        "${LIBC}/bionic/freebsd/qsort.c"
         "${LIBC}/bionic/freebsd/recvmmsg.c"
         "${LIBC}/bionic/freebsd/recvmsg.c"
         "${LIBC}/bionic/freebsd/sched.c"
@@ -514,11 +512,7 @@ libc_objects(libc_freebsd_string
         "${FBSD_STRING}/strlen.c" "${FBSD_STRING}/strncmp.c"
         "${FBSD_STRING}/strnlen.c" "${FBSD_STRING}/strrchr.c"
         "${FBSD_STRING}/stpcpy.c" "${FBSD_STRING}/strspn.c"
-        "${FBSD_STRING}/wcscmp.c" "${FBSD_STRING}/wmemchr.c"
-        "${FBSD_STRING}/wcslcpy.c" "${FBSD_STRING}/wcslen.c"
-        "${FBSD_STRING}/wcsnlen.c" "${FBSD_STRING}/wcsspn.c"
-        "${FBSD_STRING}/wcsncmp.c" "${FBSD_STRING}/wcsstr.c"
-        "${FBSD_STRING}/wmemcmp.c"
+        "${FBSD_STRING}/wcslen.c" "${FBSD_STRING}/wmemchr.c"
     FLAGS -Wno-sign-compare -Wno-unused-parameter -include freebsd-compat.h
     INCLUDES "${LIBC}/upstream-freebsd/android/include")
 
@@ -576,12 +570,14 @@ libc_objects(libc_tzcode
         -Dlint
     INCLUDES "${LIBC}/tzcode" "${LIBC}/upstream-freebsd/android/include")
 
-# libc_syscalls and libc_common of libc/Android.bp.
+# libc_syscalls and libc_common of libc/Android.bp.  libc_bionic has
+# llvmlibc (llvm-libc.cmake) in it.
 libc_objects(libc_syscalls SRCS "${GEN}/syscalls-arm64.S")
 set(LIBC_COMMON $<TARGET_OBJECTS:libc_syscalls>
     $<TARGET_OBJECTS:libasync_safe>
     $<TARGET_OBJECTS:libc_bootstrap>
     $<TARGET_OBJECTS:libc_bionic>
+    $<TARGET_OBJECTS:llvmlibc>
     $<TARGET_OBJECTS:libc_dns>
     $<TARGET_OBJECTS:libc_grp_pwd>
     $<TARGET_OBJECTS:libc_fortify>
@@ -1009,6 +1005,7 @@ if(EXISTS "${AOSP_EXTERNAL}/googletest/googletest/src/gtest-all.cc")
 	include(selinux.cmake)
 	include(toybox.cmake)
 endif()
+include(llvm-libc.cmake)
 
 # The flags that come after the module flags of each target, in the order
 # of Soong.

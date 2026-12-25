@@ -25,7 +25,7 @@
 # OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 # SUCH DAMAGE.
 #
-# usage: run-gtest-suite.sh [-j jail.conf [-d path] [-r]] [-s] excluded
+# usage: run-gtest-suite.sh [-j jail.conf [-d path] [-r]] [-l] [-s] excluded
 #            command [arg ...]
 #
 # Run each test of a gtest suite in its own process, 6 at a time, which is
@@ -36,6 +36,11 @@
 # takes the "--" as the command.  Android's own shell, /system/bin/sh in the
 # jail, does not have this problem.  The tests named in the excluded file
 # are left out.
+#
+# With -l the suite has the test framework of llvm-libc, which cannot list
+# its tests and takes the name of one test as its filter.  A run of the
+# whole suite gives the list from its "[ RUN      ]" lines, and it must
+# reach its "Ran N tests." line.
 #
 # With -j the command is "linker64 program" or a static program.  The
 # program and each path of -d (a file or a directory; -d can repeat) are
@@ -55,17 +60,22 @@ data=
 opts=
 user=$(id -un)
 jobs=6
-while getopts d:j:rs opt; do
+libc=
+first=--no_isolate
+filter=--gtest_filter=
+while getopts d:j:lrs opt; do
 	case $opt in
 	d)	data="$data $OPTARG"
 		opts="$opts -d $OPTARG" ;;
 	j)	conf=$OPTARG ;;
+	l)	libc=1 first=--gtest_color=no filter=
+		opts="$opts -l" ;;
 	r)	user=root
 		opts="$opts -r" ;;
 	s)	jobs=1
 		opts="$opts -s" ;;
 	*)	echo "usage: run-gtest-suite.sh [-j jail.conf [-d path] [-r]]" \
-		    "[-s] excluded command [arg ...]" >&2
+		    "[-l] [-s] excluded command [arg ...]" >&2
 		exit 2 ;;
 	esac
 done
@@ -105,16 +115,28 @@ fi
 
 tmp=$(mktemp -d)
 awk '!/^#/ && NF { print $1 }' "$excluded" > "$tmp/excluded"
-"$@" --no_isolate --gtest_list_tests |
-    awk '/^[^ ]/ { s = $1 } /^  / { print s $1 }' |
-    grep -v DISABLED_ > "$tmp/built"
+if [ -n "$libc" ]; then
+	(cd /tmp && TMPDIR=/tmp timeout 600 "$@" "$first") > "$tmp/all.log" 2>&1
+	awk '/^\[ RUN      \] / { print $4 }' "$tmp/all.log"
+else
+	"$@" --no_isolate --gtest_list_tests |
+	    awk '/^[^ ]/ { s = $1 } /^  / { print s $1 }'
+fi | grep -v DISABLED_ > "$tmp/built"
+if [ -n "$libc" ] && ! grep -q '^Ran [0-9]* tests\.' "$tmp/all.log"; then
+	echo "the run of the whole suite did not end:"
+	tail -20 "$tmp/all.log"
+	rm -rf "$tmp"
+	exit 1
+fi
 grep -vxFf "$tmp/excluded" "$tmp/built" > "$tmp/tests"
 # The name of a value-parameterized test has "/" in it, so its log goes in a
 # subdirectory.
-xargs -P "$jobs" -I % sh -c 't=$0 tmp=$1; shift; mkdir -p "$(dirname "$tmp/$t")"
+xargs -P "$jobs" -I % sh -c 't=$0 tmp=$1 first=$2 filter=$3; shift 3
+    mkdir -p "$(dirname "$tmp/$t")"
     cd /tmp && TMPDIR=/tmp \
-    timeout 120 "$@" --no_isolate "--gtest_filter=$t" > "$tmp/$t.log" 2>&1 ||
-    echo "$t"' % "$tmp" "$@" < "$tmp/tests" > "$tmp/failed"
+    timeout 120 "$@" "$first" "$filter$t" > "$tmp/$t.log" 2>&1 ||
+    echo "$t"' % "$tmp" "$first" "$filter" "$@" < "$tmp/tests" \
+    > "$tmp/failed"
 echo "$(wc -l < "$tmp/tests") tests run, $(wc -l < "$tmp/failed") failed"
 for t in $(cat "$tmp/failed"); do
 	echo "=== $t"
