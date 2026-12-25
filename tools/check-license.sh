@@ -35,10 +35,11 @@
 # With -f, check the files that the fork (for example src/platform_bionic)
 # adds or changes against base (default upstream), as ADR 0002 section 13
 # says.  A new source file of ours gets the checks above.  A new file under
-# libc/upstream-*/lib/ is imported (docs/provenance.md) and keeps its own
-# license: a BSD, MIT or ISC notice, or no notice when it has only
-# preprocessor lines.  A changed file keeps the license that it has.  No
-# new or changed file may carry GPL markers.
+# libc/upstream-*/lib/ is imported (docs/provenance.md), and a new file
+# under libc/kernel/freebsd/include/ is a copy of a freebsd-src fork
+# header.  Both keep their own license: a BSD, MIT or ISC notice, or no
+# notice when the file has only preprocessor lines.  A changed file keeps
+# the license that it has.  No new or changed file may carry GPL markers.
 
 set -eu
 
@@ -114,7 +115,7 @@ if [ "${1:-}" = -f ]; then
 		case $st in
 		A)
 			case $f in
-			libc/upstream-*/lib/*)
+			libc/upstream-*/lib/* | libc/kernel/freebsd/include/*)
 				check_imported "$fork/$f" "$f"
 				imported=$((imported + 1)) ;;
 			*)
