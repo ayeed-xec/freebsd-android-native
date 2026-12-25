@@ -5,6 +5,7 @@
 #   name    local directory under src/
 #   kind    aosp     -> revision pinned by src/manifests/manifest_${AOSP_BUILD}.xml
 #           freebsd  -> branch/tag given in the ref column
+#           git      -> another git URL; the ref column gives a branch, tag or commit
 #   repo    AOSP project path, or a git URL
 #   ref     'manifest' for aosp; branch or tag for freebsd
 #   sparse  comma-separated directories to check out, or '-' for the whole tree
@@ -27,3 +28,6 @@ art                aosp     platform/art                    manifest  runtime,li
 # --- FreeBSD (kernel + native C runtime the port targets) -----------------------
 freebsd-kernel     freebsd  https://git.FreeBSD.org/src.git releng/15.1  sys/kern,sys/sys,sys/vm,sys/fs/devfs,sys/dev/evdev,sys/arm64/arm64,sys/arm64/include,sys/amd64/amd64,sys/amd64/include,sys/compat/freebsd32,sys/conf,sys/modules/evdev,share/man/man2,share/man/man4,share/man/man9,tests/sys/kern
 freebsd-libc       freebsd  https://git.FreeBSD.org/src.git releng/15.1  lib/libc,lib/libsys,lib/libthr,libexec/rtld-elf,include
+
+# --- Test data (mac_sebsd(4) tests, tools/sebsd parity and fuzz seeds) ---------
+starnix-selinux    git      https://fuchsia.googlesource.com/fuchsia  381b46f0dea141e5bb02963af4b8c0bd5980b260  src/starnix/lib/selinux/testdata

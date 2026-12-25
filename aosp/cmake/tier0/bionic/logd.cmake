@@ -333,3 +333,18 @@ add_dependencies(android_root_logd android_root_platform)
 add_test(NAME logcat_two_processes
     COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/logcat-two-processes.sh"
         "${GEN}/bionic-tests-jail.conf")
+
+# logd_audit_test: LogAudit reads each AVC record of mac_sebsd(4) that one
+# read gives.  The test links LogAudit.cpp with the flags of logd.
+system_test(logd_audit_test
+    SRCS "${CMAKE_CURRENT_SOURCE_DIR}/logd_audit_test.cpp"
+        "${LOGD}/LogAudit.cpp"
+    LIBS gtest_main logd_lib sysutils cutils
+    FLAGS ${LOGD_FLAGS}
+    INCLUDES ${LOGD_INCLUDES})
+add_test(NAME logd_audit_test COMMAND ${RUN_SUITE}
+    -j "${GEN}/bionic-tests-jail.conf"
+    "${CMAKE_CURRENT_SOURCE_DIR}/logd_audit_test.excluded"
+    "$<TARGET_FILE:linker64>" "$<TARGET_FILE:logd_audit_test>")
+set_tests_properties(logd_audit_test PROPERTIES
+    ENVIRONMENT "LD_LIBRARY_PATH=${GEN};${RUN_SUITE_PATH}")

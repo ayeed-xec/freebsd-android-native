@@ -61,12 +61,23 @@
 # of the shell user.
 # The jail owns a network stack with a dual-stack loopback named lo.
 # The host keeps its IPv6 socket default.
+#
+# SELinux is mac_sebsd(4), so the kernel must load it at boot.  The jail is
+# in its scope and may load the policy and set the mode (mac.sebsd 2), as
+# Android's init does.  A rule unhides /dev/sebsd, the status page.  Each
+# file has its own label on the tmpfs mounts and on /data/local/tmp, which
+# are multilabel.  /data/local/tmp is a new UFS on a swap-backed md(4) disk
+# at each start, as the disk file system of a device keeps its labels in
+# extattrs.  libselinux keeps its restorecon digest in the extattr
+# "security.sehash", which the jail may write with allow.extattr.
 
 bionic_tests {
 	path = "@ANDROID_JAIL_ROOT@";
 	host.hostname = "localhost";
 	vnet;
 	persist;
+	mac.sebsd = 2;
+	allow.extattr;
 	allow.mlock;
 	allow.read_msgbuf;
 	exec.created = "ifconfig -j bionic_tests lo0 name lo";
@@ -82,6 +93,11 @@ bionic_tests {
 	exec.prepare += "install -d -o 1000 -g 1000 -m 0771 $path/data";
 	exec.prepare += "install -d -o 0 -g 0 -m 0751 $path/data/local";
 	exec.prepare += "install -d -o 0 -g 0 -m 0771 $path/data/local/tmp";
+	# A start that fails does not run exec.release.
+	exec.prepare += "mdconfig -d -u 47 2>/dev/null; \
+	    mdconfig -a -t swap -s 512m -u 47";
+	exec.prepare += "newfs -U -l /dev/md47 > /dev/null";
+	exec.release = "mdconfig -d -u 47";
 	mount.devfs;
 	mount = "@GEN@/android-root/apex/com.android.runtime \
 	    $path/apex/com.android.runtime nullfs ro 0 0";
@@ -91,12 +107,14 @@ bionic_tests {
 	    nullfs ro 0 0";
 	mount += "@GEN@/android-root/system $path/system nullfs ro 0 0";
 	mount += "@JAIL_BIN@ $path@JAIL_BIN@ nullfs ro 0 0";
-	mount += "tmpfs $path/tmp tmpfs rw,mode=1777 0 0";
+	mount += "/dev/md47 $path/data/local/tmp ufs rw 0 0";
+	mount += "tmpfs $path/tmp tmpfs rw,mode=1777,multilabel 0 0";
 	mount += "tmpfs $path/mnt/dev tmpfs \
-	    rw,mode=0755,uid=0,gid=0,size=1m 0 0";
+	    rw,mode=0755,uid=0,gid=0,size=1m,multilabel 0 0";
 	mount += "aprocfs $path/proc aprocfs rw 0 0";
 	mount += "asysfs $path/sys asysfs ro 0 0";
-	exec.prestart = "mkdir -m 0711 $path/mnt/dev/__properties__";
+	exec.prestart = "chmod 0771 $path/data/local/tmp";
+	exec.prestart += "mkdir -m 0711 $path/mnt/dev/__properties__";
 	exec.prestart += "mkdir -m 0755 $path/mnt/dev/socket";
 	exec.prestart += "ln -s /mnt/dev/__properties__ \
 	    $path/dev/__properties__";
@@ -104,6 +122,7 @@ bionic_tests {
 	exec.prestart += "devfs -m $path/dev rule apply path __properties__ \
 	    unhide";
 	exec.prestart += "devfs -m $path/dev rule apply path socket unhide";
+	exec.prestart += "devfs -m $path/dev rule apply path sebsd unhide";
 	exec.prestart += "devfs -m $path/dev rule apply path stdin hide";
 	exec.prestart += "devfs -m $path/dev rule apply path stdout hide";
 	exec.prestart += "devfs -m $path/dev rule apply path stderr hide";

@@ -61,7 +61,7 @@ fetch_one() {
 		rev="$(manifest_rev "$repo")"
 		[ -n "$rev" ] || { echo "$repo not in manifest" >&2; return 1; }
 		;;
-	freebsd)
+	freebsd|git)
 		url="$repo"
 		rev="$ref"
 		;;

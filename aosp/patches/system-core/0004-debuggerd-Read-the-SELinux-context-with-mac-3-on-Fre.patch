@@ -1,0 +1,106 @@
+From 84bd94a9d1527edb9aca1edd7768d5301264385b Mon Sep 17 00:00:00 2001
+From: AyeedShaikh <ayeedxec@gmail.com>
+Date: Sat, 24 Oct 2026 10:13:56 +0530
+Subject: [PATCH] debuggerd: Read the SELinux context with mac(3) on FreeBSD
+
+FreeBSD has no /proc/<pid>/attr/current.  mac_sebsd(4) gives the context
+of a process as the mac(3) element "sebsd", with each ',' as '+'.  The
+tombstone code reads the label of its own process with mac_get_proc():
+libdebuggerd is also a static library of the linker, which cannot use
+libselinux.  crash_dump reads the label of the target with getpidcon(),
+so it links libselinux.
+
+The project freebsd-android-native carries this patch (ADR 0004,
+decision O16).
+---
+ debuggerd/Android.bp                 |  1 +
+ debuggerd/crash_dump.cpp             | 13 +++++++++++++
+ debuggerd/libdebuggerd/tombstone.cpp | 17 +++++++++++++++++
+ 3 files changed, 31 insertions(+)
+
+diff --git a/debuggerd/Android.bp b/debuggerd/Android.bp
+index c326ddb..74943a5 100644
+--- a/debuggerd/Android.bp
++++ b/debuggerd/Android.bp
+@@ -491,6 +491,7 @@ cc_binary {
+         "libbase",
+         "liblog",
+         "libprocinfo",
++        "libselinux",
+         "libunwindstack",
+     ],
+ 
+diff --git a/debuggerd/crash_dump.cpp b/debuggerd/crash_dump.cpp
+index b897794..d53d635 100644
+--- a/debuggerd/crash_dump.cpp
++++ b/debuggerd/crash_dump.cpp
+@@ -55,6 +55,9 @@
+ #include <cutils/sockets.h>
+ #include <log/log.h>
+ #include <procinfo/process.h>
++#if defined(__FreeBSD__)
++#include <selinux/selinux.h>
++#endif
+ 
+ #define ATRACE_TAG ATRACE_TAG_BIONIC
+ #include <utils/Trace.h>
+@@ -673,10 +676,20 @@ int main(int argc, char** argv) {
+       info.uid = getuid();
+       info.thread_name = get_thread_name(thread);
+ 
++#if defined(__FreeBSD__)
++      char* selinux_label;
++      if (getpidcon(target_process, &selinux_label) == 0) {
++        info.selinux_label = selinux_label;
++        freecon(selinux_label);
++      } else {
++        PLOG(WARNING) << "failed to read selinux label";
++      }
++#else
+       unique_fd attr_fd(openat(target_proc_fd, "attr/current", O_RDONLY | O_CLOEXEC));
+       if (!android::base::ReadFdToString(attr_fd, &info.selinux_label)) {
+         PLOG(WARNING) << "failed to read selinux label";
+       }
++#endif
+ 
+       if (!ptrace_interrupt(thread, &info.signo)) {
+         PLOG(WARNING) << "failed to ptrace interrupt thread " << thread;
+diff --git a/debuggerd/libdebuggerd/tombstone.cpp b/debuggerd/libdebuggerd/tombstone.cpp
+index aaffcb3..c83d3a3 100644
+--- a/debuggerd/libdebuggerd/tombstone.cpp
++++ b/debuggerd/libdebuggerd/tombstone.cpp
+@@ -28,6 +28,12 @@
+ #include <sys/types.h>
+ #include <unistd.h>
+ 
++#if defined(__FreeBSD__)
++#include <security/mac_sebsd/mac_sebsd.h>
++#include <sys/mac.h>
++
++#include <algorithm>
++#endif
+ #include <memory>
+ #include <string>
+ #include <unordered_map>
+@@ -73,7 +79,18 @@ void engrave_tombstone_ucontext(int tombstone_fd, int proto_fd, uint64_t abort_m
+       unwindstack::Regs::CreateFromUcontext(unwindstack::Regs::CurrentArch(), ucontext));
+ 
+   std::string selinux_label;
++#if defined(__FreeBSD__)
++  // The context is the mac(3) element of mac_sebsd(4), with each ',' as '+'.
++  // The linker has this code, and the linker cannot use libselinux.
++  char label_buf[sizeof(SEBSD_POLICY_NAME "/") + SEBSD_CONTEXT_MAX] = SEBSD_POLICY_NAME;
++  struct mac label = {sizeof(label_buf), label_buf};
++  if (mac_get_proc(&label) == 0) {
++    selinux_label = label_buf + sizeof(SEBSD_POLICY_NAME "/") - 1;
++    std::replace(selinux_label.begin(), selinux_label.end(), '+', ',');
++  }
++#else
+   android::base::ReadFileToString("/proc/self/attr/current", &selinux_label);
++#endif
+ 
+   std::map<pid_t, ThreadInfo> threads;
+   threads[target_tid] = ThreadInfo{
+-- 
+2.50.1 (Apple Git-155)
+

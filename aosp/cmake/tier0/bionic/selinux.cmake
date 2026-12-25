@@ -24,9 +24,9 @@
 # SUCH DAMAGE.
 #
 # libselinux, libpcre2 and libpackagelistparser, as Android builds them,
-# and a test of the project.  No libselinux file changes.  FreeBSD has no
-# selinuxfs, so libselinux finds no SELinux mount and reports SELinux
-# disabled, as on a Linux kernel without SELinux.
+# and a test of the project.  libselinux has the patches of
+# aosp/patches/selinux: its FreeBSD backend (src/freebsd.c) uses
+# mac_sebsd(4) in place of selinuxfs and /proc/<pid>/attr.
 #
 # The flags are those of the Android.bp files, after Soong's global flags;
 # libselinux needs the global -DANDROID for its Android code.
@@ -78,43 +78,84 @@ set(SELINUX_SRCS android/android.c android/android_seapp.c avc.c
     avc_internal.c avc_sidtab.c booleans.c callbacks.c canonicalize_context.c
     checkAccess.c check_context.c compute_av.c compute_create.c
     compute_member.c context.c deny_unknown.c disable.c enabled.c
-    fgetfilecon.c freecon.c fsetfilecon.c get_initial_context.c getenforce.c
-    getfilecon.c getpeercon.c hashtab.c init.c label.c
+    fgetfilecon.c freebsd.c freecon.c fsetfilecon.c get_initial_context.c
+    getenforce.c getfilecon.c getpeercon.c hashtab.c init.c label.c
     label_backends_android.c label_file.c label_support.c lgetfilecon.c
     load_policy.c lsetfilecon.c mapping.c matchpathcon.c policyvers.c
     procattr.c regex.c reject_unknown.c selinux_internal.c sestatus.c
     setenforce.c setfilecon.c setrans_client.c sha1.c stringrep.c
     android/android_device.c)
 list(TRANSFORM SELINUX_SRCS PREPEND "${SELINUX}/src/")
-system_library(selinux_shared SONAME libselinux.so
-    MAP "${SELINUX}/exported.map.txt" SRCS ${SELINUX_SRCS}
-    LIBS pcre2_shared log_shared packagelistparser_shared
-    SOONG EXTERNAL)
-set_target_properties(selinux_shared PROPERTIES OUTPUT_NAME libselinux)
-target_include_directories(selinux_shared PRIVATE "${SELINUX}/include"
-    "${SELINUX}/src" "${PCRE}/include" "${PKGLIST}/include"
-    "${LIBBASE}/include" "${AOSP_SYSTEM}/core/libcutils/include"
-    "${LIBLOG}/include")
+set(SELINUX_INCLUDES "${SELINUX}/include" "${SELINUX}/src" "${PCRE}/include"
+    "${PKGLIST}/include" "${LIBBASE}/include"
+    "${AOSP_SYSTEM}/core/libcutils/include" "${LIBLOG}/include")
 set(SELINUX_CFLAGS -DSELINUX_FLAGS_DATA_DATA_IGNORE
     -DNO_PERSISTENTLY_STORED_PATTERNS -DDISABLE_SETRANS -DDISABLE_BOOL
     -D_GNU_SOURCE -DNO_MEDIA_BACKEND -DNO_X_BACKEND -DNO_DB_BACKEND -Wall
     -Werror -Wno-error=missing-noreturn -Wno-error=unused-function
     -Wno-error=unused-variable -DUSE_PCRE2 -DAUDITD_LOG_TAG=1003
     -DHAVE_STRLCPY -DHAVE_REALLOCARRAY)
+system_library(selinux_shared SONAME libselinux.so
+    MAP "${SELINUX}/exported.map.txt" SRCS ${SELINUX_SRCS}
+    LIBS pcre2_shared log_shared packagelistparser_shared
+    SOONG EXTERNAL)
+set_target_properties(selinux_shared PROPERTIES OUTPUT_NAME libselinux)
+target_include_directories(selinux_shared PRIVATE ${SELINUX_INCLUDES})
 target_compile_options(selinux_shared PRIVATE
     "$<$<COMPILE_LANGUAGE:C,CXX>:${SELINUX_CFLAGS}>")
 
-# libselinux_freebsd_test: the disabled state of libselinux in the jail
-# (docs/specs/libselinux.md, section 8), with a small file_contexts file
-# next to the program.
+# libselinux.a, the static variant of the same cc_library.  The test calls
+# functions that exported.map.txt keeps out of libselinux.so.
+add_library(selinux_static STATIC ${SELINUX_SRCS})
+soong_cc(selinux_static EXTERNAL)
+target_include_directories(selinux_static PRIVATE ${SELINUX_INCLUDES})
+target_compile_options(selinux_static PRIVATE
+    "$<$<COMPILE_LANGUAGE:C,CXX>:${SELINUX_CFLAGS}>")
+
+# libselinux_freebsd_test: libselinux on mac_sebsd(4)
+# (docs/specs/libselinux-freebsd-backend.md, section 6.2), with a small
+# file_contexts file and two compiled policies next to the program: Android's
+# policy and a policy that allows unknown classes.  They are test data of
+# Fuchsia Starnix (BSD-3-Clause), which the tests of mac_sebsd(4) also use;
+# aosp_sepolicy is Starnix's copy of AOSP's policy.  The tests run as root
+# and one at a time, because they load policies and set the enforcing mode,
+# and then once outside the jail.
+set(SEBSD_TESTDATA "/home/dev/sebsd/testdata" CACHE PATH
+    "Starnix's SELinux test data (src/starnix/lib/selinux/testdata)")
 system_test(libselinux_freebsd_test
     SRCS "${CMAKE_CURRENT_SOURCE_DIR}/libselinux_freebsd_test.cpp"
-    LIBS gtest_main selinux_shared
+    LIBS gtest_main selinux_static pcre2_shared packagelistparser_shared
     INCLUDES "${SELINUX}/include")
 add_test(NAME libselinux_freebsd_test COMMAND ${RUN_SUITE}
-    -j "${GEN}/bionic-tests-jail.conf"
+    -j "${GEN}/bionic-tests-jail.conf" -r -s
     -d "${CMAKE_CURRENT_SOURCE_DIR}/libselinux_freebsd_test.file_contexts"
+    -d "${SEBSD_TESTDATA}/policies/aosp_sepolicy"
+    -d "${SEBSD_TESTDATA}/composite_policies/compiled/handle_unknown_policy-allow"
     "${CMAKE_CURRENT_SOURCE_DIR}/libselinux_freebsd_test.excluded"
     "$<TARGET_FILE:linker64>" "$<TARGET_FILE:libselinux_freebsd_test>")
 set_tests_properties(libselinux_freebsd_test PROPERTIES
+    ENVIRONMENT "LD_LIBRARY_PATH=${GEN};${RUN_SUITE_PATH}"
+    FIXTURES_SETUP sebsd_policy)
+add_test(NAME libselinux_freebsd_host_test COMMAND ${RUN_SUITE} -s
+    "${CMAKE_CURRENT_SOURCE_DIR}/libselinux_freebsd_test.excluded"
+    "$<TARGET_FILE:linker64>" "$<TARGET_FILE:libselinux_freebsd_test>")
+set_tests_properties(libselinux_freebsd_host_test PROPERTIES
     ENVIRONMENT "LD_LIBRARY_PATH=${GEN};${RUN_SUITE_PATH}")
+# The selinux_mapping tests of bionic need Android's policy, which
+# libselinux_freebsd_test loads.  As a fixture, libselinux_freebsd_test also
+# runs when ctest -R selects only a bionic suite, and the bionic suites do
+# not run when it fails.
+set_tests_properties(bionic_unit_tests bionic_unit_tests_static PROPERTIES
+    FIXTURES_REQUIRED sebsd_policy)
+
+# selinux_android_setcontext() reads the seapp_contexts files of the Android
+# root.  /system/etc/selinux/plat_seapp_contexts is the small file of
+# libselinux_freebsd_test.
+add_custom_target(android_root_selinux ALL
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${ROOT}/system/etc/selinux"
+    COMMAND "${CMAKE_COMMAND}" -E copy
+        "${CMAKE_CURRENT_SOURCE_DIR}/libselinux_freebsd_test.seapp_contexts"
+        "${ROOT}/system/etc/selinux/plat_seapp_contexts"
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/libselinux_freebsd_test.seapp_contexts"
+    VERBATIM)
+add_dependencies(android_root_selinux android_root_platform)

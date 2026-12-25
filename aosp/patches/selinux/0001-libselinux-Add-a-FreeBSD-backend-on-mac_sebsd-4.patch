@@ -1,0 +1,939 @@
+From eed34be5ff39f47487d68f09cf04696510a0dc4c Mon Sep 17 00:00:00 2001
+From: AyeedShaikh <ayeedxec@gmail.com>
+Date: Sat, 24 Oct 2026 10:43:36 +0530
+Subject: [PATCH] libselinux: Add a FreeBSD backend on mac_sebsd(4)
+
+FreeBSD has no selinuxfs and no /proc/<pid>/attr.  Its SELinux module,
+mac_sebsd(4), gives the same data through native interfaces: its state
+in the sysctl tree security.mac.sebsd, the security server and the
+thread attributes through mac_syscall(2), the status page and the
+policy load through /dev/sebsd, and the context of a process through
+mac(3).
+
+Add src/freebsd.c, with one function for each kernel interface, and an
+#ifdef __FreeBSD__ block in each function that the Android build reaches
+from the exported functions.  Each block replaces the selinuxfs test and
+the transport, and keeps the class mapping.  The constructor reads
+security.mac.sebsd.enabled once, in place of the search for selinuxfs.
+The status page has the layout of the selinuxfs page, so sestatus.c
+maps /dev/sebsd with its own code.  A new current context applies to
+each thread of the process, so no thread keeps a copy of it.  mac(3)
+writes each ',' of a context as '+', so setcon() refuses a context with
+'+'.  The other files and the API do not change.
+
+src/freebsd.c has the BSD-2-Clause license.
+
+The project freebsd-android-native carries this patch (ADR 0004,
+decision O16).
+---
+ libselinux/Android.bp                |   1 +
+ libselinux/src/check_context.c       |   4 +
+ libselinux/src/compute_av.c          |  12 +
+ libselinux/src/compute_create.c      |   6 +
+ libselinux/src/deny_unknown.c        |   9 +
+ libselinux/src/enabled.c             |   4 +-
+ libselinux/src/freebsd.c             | 338 +++++++++++++++++++++++++++
+ libselinux/src/get_initial_context.c |   4 +
+ libselinux/src/getenforce.c          |   8 +
+ libselinux/src/init.c                |   8 +
+ libselinux/src/load_policy.c         |   4 +
+ libselinux/src/policyvers.c          |   8 +
+ libselinux/src/procattr.c            |  33 +++
+ libselinux/src/selinux_internal.h    |  18 ++
+ libselinux/src/sestatus.c            |   8 +
+ libselinux/src/setenforce.c          |   4 +
+ libselinux/src/stringrep.c           |  11 +
+ 17 files changed, 479 insertions(+), 1 deletion(-)
+ create mode 100644 libselinux/src/freebsd.c
+
+diff --git a/libselinux/Android.bp b/libselinux/Android.bp
+index 8427cda..3348d51 100644
+--- a/libselinux/Android.bp
++++ b/libselinux/Android.bp
+@@ -75,6 +75,7 @@ cc_defaults {
+         "src/disable.c",
+         "src/enabled.c",
+         "src/fgetfilecon.c",
++        "src/freebsd.c",
+         "src/freecon.c",
+         "src/fsetfilecon.c",
+         "src/get_initial_context.c",
+diff --git a/libselinux/src/check_context.c b/libselinux/src/check_context.c
+index 5096a2c..8088936 100644
+--- a/libselinux/src/check_context.c
++++ b/libselinux/src/check_context.c
+@@ -11,6 +11,9 @@
+ 
+ int security_check_context_raw(const char * con)
+ {
++#ifdef __FreeBSD__
++	return sebsd_context(con);
++#else
+ 	char path[PATH_MAX];
+ 	int fd, ret;
+ 
+@@ -29,6 +32,7 @@ int security_check_context_raw(const char * con)
+ 	if (ret < 0)
+ 		return -1;
+ 	return 0;
++#endif
+ }
+ 
+ 
+diff --git a/libselinux/src/compute_av.c b/libselinux/src/compute_av.c
+index 354a19e..91b0960 100644
+--- a/libselinux/src/compute_av.c
++++ b/libselinux/src/compute_av.c
+@@ -16,6 +16,17 @@ int security_compute_av_flags_raw(const char * scon,
+ 				  access_vector_t requested,
+ 				  struct av_decision *avd)
+ {
++#ifdef __FreeBSD__
++	security_class_t kclass;
++
++	kclass = unmap_class(tclass);
++	if (sebsd_access(scon, tcon, kclass, unmap_perm(tclass, requested),
++			 avd) < 0)
++		return -1;
++	if (kclass != 0)
++		map_decision(tclass, avd);
++	return 0;
++#else
+ 	char path[PATH_MAX];
+ 	char *buf;
+ 	size_t len;
+@@ -84,6 +95,7 @@ int security_compute_av_flags_raw(const char * scon,
+       out:
+ 	close(fd);
+ 	return ret;
++#endif
+ }
+ 
+ 
+diff --git a/libselinux/src/compute_create.c b/libselinux/src/compute_create.c
+index d19baa0..bd86217 100644
+--- a/libselinux/src/compute_create.c
++++ b/libselinux/src/compute_create.c
+@@ -11,6 +11,7 @@
+ #include "policy.h"
+ #include "mapping.h"
+ 
++#ifndef __FreeBSD__
+ static int object_name_encode(const char *objname, char *buffer, size_t buflen)
+ {
+ 	unsigned char code;
+@@ -47,6 +48,7 @@ static int object_name_encode(const char *objname, char *buffer, size_t buflen)
+ 
+ 	return 0;
+ }
++#endif
+ 
+ int security_compute_create_name_raw(const char * scon,
+ 				     const char * tcon,
+@@ -54,6 +56,9 @@ int security_compute_create_name_raw(const char * scon,
+ 				     const char *objname,
+ 				     char ** newcon)
+ {
++#ifdef __FreeBSD__
++	return sebsd_create(scon, tcon, unmap_class(tclass), objname, newcon);
++#else
+ 	char path[PATH_MAX];
+ 	char *buf;
+ 	size_t size;
+@@ -111,6 +116,7 @@ int security_compute_create_name_raw(const char * scon,
+       out:
+ 	close(fd);
+ 	return ret;
++#endif
+ }
+ 
+ int security_compute_create_raw(const char * scon,
+diff --git a/libselinux/src/deny_unknown.c b/libselinux/src/deny_unknown.c
+index fdd32b5..ac4632b 100644
+--- a/libselinux/src/deny_unknown.c
++++ b/libselinux/src/deny_unknown.c
+@@ -11,6 +11,14 @@
+ 
+ int security_deny_unknown(void)
+ {
++#ifdef __FreeBSD__
++	int deny_unknown;
++
++	if (sebsd_sysctl_int("security.mac.sebsd.deny_unknown",
++			     &deny_unknown) < 0)
++		return -1;
++	return deny_unknown;
++#else
+ 	int fd, ret, deny_unknown = 0;
+ 	char path[PATH_MAX];
+ 	char buf[20];
+@@ -35,5 +43,6 @@ int security_deny_unknown(void)
+ 		return -1;
+ 
+ 	return deny_unknown;
++#endif
+ }
+ 
+diff --git a/libselinux/src/enabled.c b/libselinux/src/enabled.c
+index fefb0bd..79c37d7 100644
+--- a/libselinux/src/enabled.c
++++ b/libselinux/src/enabled.c
+@@ -13,7 +13,9 @@ int is_selinux_enabled(void)
+ 	/* init_selinuxmnt() gets called before this function. We
+  	 * will assume that if a selinux file system is mounted, then
+  	 * selinux is enabled. */
+-#ifdef ANDROID
++#if defined(__FreeBSD__)
++	return sebsd_enabled;
++#elif defined(ANDROID)
+ 	return (selinux_mnt ? 1 : 0);
+ #else
+ 	return (selinux_mnt && has_selinux_config);
+diff --git a/libselinux/src/freebsd.c b/libselinux/src/freebsd.c
+new file mode 100644
+index 0000000..7871cd8
+--- /dev/null
++++ b/libselinux/src/freebsd.c
+@@ -0,0 +1,338 @@
++/*
++ * Copyright (c) 2026 Ayeed Shaikh <Ayeed.AI10@race.reva.edu.in>
++ *
++ * SPDX-License-Identifier: BSD-2-Clause
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE AUTHOR AND CONTRIBUTORS ``AS IS'' AND
++ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
++ * ARE DISCLAIMED.  IN NO EVENT SHALL THE AUTHOR OR CONTRIBUTORS BE LIABLE
++ * FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
++ * DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS
++ * OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
++ * HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
++ * LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
++ * OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
++ * SUCH DAMAGE.
++ */
++
++/*
++ * The FreeBSD backend of libselinux, on mac_sebsd(4).  The kernel gives
++ * its state in the sysctl tree security.mac.sebsd, the security server
++ * through mac_syscall(2), the status page and the policy load through
++ * /dev/sebsd, and the context of a process through mac(3).  A mac(3)
++ * label separates its elements with ',', so it writes each ',' of a
++ * context as '+'.
++ */
++
++#ifdef __FreeBSD__
++
++#include <sys/types.h>
++#include <sys/ioctl.h>
++#include <sys/mac.h>
++#include <sys/sysctl.h>
++
++#include <security/mac_sebsd/mac_sebsd.h>
++
++#include <errno.h>
++#include <fcntl.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++#include "selinux_internal.h"
++
++#define	LABEL_PREFIX	SEBSD_POLICY_NAME "/"
++#define	LABEL_SIZE	(sizeof(LABEL_PREFIX) + SEBSD_CONTEXT_MAX)
++#define	CLASS_PERMS	(8 * sizeof(access_vector_t))
++/* A permission name has at most 255 bytes. */
++#define	PERMS_SIZE	(CLASS_PERMS * 256)
++
++int sebsd_enabled;
++
++static const char *const attr_names[] = {
++	[SEBSD_ATTR_EXEC] = "exec",
++	[SEBSD_ATTR_FSCREATE] = "fscreate",
++	[SEBSD_ATTR_SOCKCREATE] = "sockcreate",
++	[SEBSD_ATTR_PREV] = "prev",
++};
++
++static uint32_t	attr_id(const char *);
++static int	dup_result(const char *, char **);
++static int	sebsd_call(int, void *);
++static void	set_in(struct sebsd_buf *, const char *);
++static void	set_out(struct sebsd_buf *, char *, size_t);
++
++void
++sebsd_init(void)
++{
++	int value;
++
++	sebsd_enabled = sebsd_sysctl_int("security.mac.sebsd.enabled",
++	    &value) == 0 && value == 1;
++}
++
++int
++sebsd_sysctl_int(const char *name, int *value)
++{
++	size_t len;
++
++	len = sizeof(*value);
++	return (sysctlbyname(name, value, &len, NULL, 0));
++}
++
++int
++sebsd_sysctl_set_int(const char *name, int value)
++{
++	return (sysctlbyname(name, NULL, NULL, &value, sizeof(value)));
++}
++
++int
++sebsd_access(const char *scon, const char *tcon, security_class_t tclass,
++    access_vector_t requested, struct av_decision *avd)
++{
++	struct sebsd_access_args a;
++
++	memset(&a, 0, sizeof(a));
++	set_in(&a.sa_scontext, scon);
++	set_in(&a.sa_tcontext, tcon);
++	a.sa_class = tclass;
++	a.sa_requested = requested;
++	if (sebsd_call(SEBSD_ACCESS, &a) != 0)
++		return (-1);
++	avd->allowed = a.sa_allowed;
++	avd->decided = a.sa_decided;
++	avd->auditallow = a.sa_auditallow;
++	avd->auditdeny = a.sa_auditdeny;
++	avd->seqno = a.sa_seqno;
++	avd->flags = a.sa_flags;
++	return (0);
++}
++
++int
++sebsd_create(const char *scon, const char *tcon, security_class_t tclass,
++    const char *name, char **newcon)
++{
++	struct sebsd_create_args a;
++	char buf[SEBSD_CONTEXT_MAX];
++
++	memset(&a, 0, sizeof(a));
++	set_in(&a.sc_scontext, scon);
++	set_in(&a.sc_tcontext, tcon);
++	if (name != NULL)
++		set_in(&a.sc_name, name);
++	set_out(&a.sc_result, buf, sizeof(buf));
++	a.sc_class = tclass;
++	if (sebsd_call(SEBSD_CREATE, &a) != 0)
++		return (-1);
++	return (dup_result(buf, newcon));
++}
++
++int
++sebsd_context(const char *con)
++{
++	struct sebsd_context_args a;
++	char buf[SEBSD_CONTEXT_MAX];
++
++	set_in(&a.sc_context, con);
++	set_out(&a.sc_result, buf, sizeof(buf));
++	return (sebsd_call(SEBSD_CONTEXT, &a));
++}
++
++int
++sebsd_initial(const char *name, char **con)
++{
++	struct sebsd_initial_args a;
++	char buf[SEBSD_CONTEXT_MAX];
++
++	set_in(&a.si_name, name);
++	set_out(&a.si_result, buf, sizeof(buf));
++	if (sebsd_call(SEBSD_INITIAL, &a) != 0)
++		return (-1);
++	return (dup_result(buf, con));
++}
++
++/*
++ * The kernel gives the permission names of the class in ID order, with an
++ * empty name for an unused ID.  perms has CLASS_PERMS entries, each NULL.
++ */
++int
++sebsd_class(const char *name, security_class_t *index, char **perms)
++{
++	struct sebsd_class_args a;
++	char buf[PERMS_SIZE], *end, *p;
++	size_t i;
++
++	memset(&a, 0, sizeof(a));
++	set_in(&a.sc_name, name);
++	set_out(&a.sc_perms, buf, sizeof(buf));
++	if (sebsd_call(SEBSD_CLASS, &a) != 0)
++		return (-1);
++	end = buf + a.sc_perms.sb_len;
++	for (p = buf, i = 0; i < CLASS_PERMS && p < end;
++	    p += strlen(p) + 1, i++) {
++		if (*p != '\0' && (perms[i] = strdup(p)) == NULL) {
++			while (i-- > 0) {
++				free(perms[i]);
++				perms[i] = NULL;
++			}
++			return (-1);
++		}
++	}
++	*index = a.sc_index;
++	return (0);
++}
++
++int
++sebsd_load(const void *data, size_t len)
++{
++	struct sebsd_load l;
++	int fd, rc;
++
++	fd = open(SEBSD_DEVICE, O_RDONLY | O_CLOEXEC);
++	if (fd == -1)
++		return (-1);
++	l.sl_data = (uintptr_t)data;
++	l.sl_len = len;
++	rc = ioctl(fd, SEBSDIOC_LOAD, &l);
++	close(fd);
++	return (rc);
++}
++
++/*
++ * pid 0 is the calling thread.  The kernel keeps the attributes other than
++ * "current" only for the calling thread.  An unset attribute gives 0 and a
++ * NULL context, as an empty read of /proc does.
++ */
++int
++sebsd_getattr(pid_t pid, const char *attr, char **con)
++{
++	struct sebsd_attr_args a;
++	struct mac label;
++	char buf[LABEL_SIZE], *p;
++	int rc;
++
++	if (strcmp(attr, "current") == 0) {
++		memcpy(buf, SEBSD_POLICY_NAME, sizeof(SEBSD_POLICY_NAME));
++		label.m_buflen = sizeof(buf);
++		label.m_string = buf;
++		rc = pid == 0 ? mac_get_proc(&label) : mac_get_pid(pid, &label);
++		if (rc != 0) {
++			/* Linux fails the open of /proc/<pid>/attr/current. */
++			if (errno == ESRCH)
++				errno = ENOENT;
++			return (-1);
++		}
++		for (p = buf; (p = strchr(p, '+')) != NULL; p++)
++			*p = ',';
++		return (dup_result(buf + sizeof(LABEL_PREFIX) - 1, con));
++	}
++	if (pid != 0) {
++		errno = ENOENT;
++		return (-1);
++	}
++	memset(&a, 0, sizeof(a));
++	a.sa_attr = attr_id(attr);
++	set_out(&a.sa_context, buf, SEBSD_CONTEXT_MAX);
++	if (sebsd_call(SEBSD_GETATTR, &a) != 0)
++		return (-1);
++	if (a.sa_context.sb_len == 0) {
++		*con = NULL;
++		return (0);
++	}
++	return (dup_result(buf, con));
++}
++
++/*
++ * A new "current" context applies to each thread of the process.  A NULL
++ * context clears the other attributes.
++ */
++int
++sebsd_setattr(const char *attr, const char *con)
++{
++	struct sebsd_attr_args a;
++	struct mac label;
++	char buf[LABEL_SIZE], *p;
++
++	if (strcmp(attr, "current") == 0) {
++		/*
++		 * The kernel reads each '+' as ',', so it would accept a
++		 * context with '+' that Linux refuses.
++		 */
++		if (con == NULL || strlen(con) >= SEBSD_CONTEXT_MAX ||
++		    strchr(con, '+') != NULL) {
++			errno = EINVAL;
++			return (-1);
++		}
++		snprintf(buf, sizeof(buf), LABEL_PREFIX "%s", con);
++		for (p = buf; (p = strchr(p, ',')) != NULL; p++)
++			*p = '+';
++		label.m_buflen = sizeof(buf);
++		label.m_string = buf;
++		return (mac_set_proc(&label));
++	}
++	memset(&a, 0, sizeof(a));
++	a.sa_attr = attr_id(attr);
++	if (con != NULL)
++		set_in(&a.sa_context, con);
++	return (sebsd_call(SEBSD_SETATTR, &a));
++}
++
++static uint32_t
++attr_id(const char *attr)
++{
++	uint32_t i;
++
++	for (i = 1; i < sizeof(attr_names) / sizeof(attr_names[0]); i++)
++		if (strcmp(attr, attr_names[i]) == 0)
++			return (i);
++	return (0);
++}
++
++static int
++dup_result(const char *s, char **con)
++{
++	*con = strdup(s);
++	return (*con == NULL ? -1 : 0);
++}
++
++/*
++ * mac_syscall(2) gives ENOSYS when no module has the name.  Give ENOENT,
++ * as Linux does when it has no selinuxfs.
++ */
++static int
++sebsd_call(int cmd, void *args)
++{
++	if (mac_syscall(SEBSD_POLICY_NAME, cmd, args) == 0)
++		return (0);
++	if (errno == ENOSYS)
++		errno = ENOENT;
++	return (-1);
++}
++
++static void
++set_in(struct sebsd_buf *b, const char *s)
++{
++	b->sb_ptr = (uintptr_t)s;
++	b->sb_len = strlen(s);
++}
++
++static void
++set_out(struct sebsd_buf *b, char *buf, size_t size)
++{
++	b->sb_ptr = (uintptr_t)buf;
++	b->sb_len = size;
++}
++
++#endif /* __FreeBSD__ */
+diff --git a/libselinux/src/get_initial_context.c b/libselinux/src/get_initial_context.c
+index 0f25ba3..ba5bf70 100644
+--- a/libselinux/src/get_initial_context.c
++++ b/libselinux/src/get_initial_context.c
+@@ -13,6 +13,9 @@
+ 
+ int security_get_initial_context_raw(const char * name, char ** con)
+ {
++#ifdef __FreeBSD__
++	return sebsd_initial(name, con);
++#else
+ 	char path[PATH_MAX];
+ 	char *buf;
+ 	size_t size;
+@@ -60,6 +63,7 @@ int security_get_initial_context_raw(const char * name, char ** con)
+       out:
+ 	close(fd);
+ 	return ret;
++#endif
+ }
+ 
+ 
+diff --git a/libselinux/src/getenforce.c b/libselinux/src/getenforce.c
+index 3f1e200..4693a18 100644
+--- a/libselinux/src/getenforce.c
++++ b/libselinux/src/getenforce.c
+@@ -11,6 +11,13 @@
+ 
+ int security_getenforce(void)
+ {
++#ifdef __FreeBSD__
++	int enforce;
++
++	if (sebsd_sysctl_int("security.mac.sebsd.enforce", &enforce) < 0)
++		return -1;
++	return !!enforce;
++#else
+ 	int fd, ret, enforce = 0;
+ 	char path[PATH_MAX];
+ 	char buf[20];
+@@ -35,5 +42,6 @@ int security_getenforce(void)
+ 		return -1;
+ 
+ 	return !!enforce;
++#endif
+ }
+ 
+diff --git a/libselinux/src/init.c b/libselinux/src/init.c
+index 439da41..a4ffff6 100644
+--- a/libselinux/src/init.c
++++ b/libselinux/src/init.c
+@@ -21,6 +21,7 @@ int selinux_page_size = 0;
+ 
+ int has_selinux_config = 0;
+ 
++#ifndef __FreeBSD__
+ /* Verify the mount point for selinux file system has a selinuxfs.
+    If the file system:
+    * Exist,
+@@ -51,6 +52,7 @@ static int verify_selinuxmnt(const char *mnt)
+ 
+ 	return -1;
+ }
++#endif
+ 
+ int selinuxfs_exists(void)
+ {
+@@ -79,6 +81,7 @@ int selinuxfs_exists(void)
+ 	return exists;
+ }
+ 
++#ifndef __FreeBSD__
+ static void init_selinuxmnt(void)
+ {
+ 	char *buf = NULL, *p;
+@@ -129,6 +132,7 @@ static void init_selinuxmnt(void)
+ 		fclose(fp);
+ 	return;
+ }
++#endif
+ 
+ void fini_selinuxmnt(void)
+ {
+@@ -148,7 +152,11 @@ static void init_lib(void)
+ {
+ 	selinux_page_size = sysconf(_SC_PAGE_SIZE);
+ #ifndef ANDROID_UNIT_TESTING
++#ifdef __FreeBSD__
++	sebsd_init();
++#else
+ 	init_selinuxmnt();
++#endif
+ #ifndef ANDROID
+ 	has_selinux_config = (access(SELINUXCONFIG, F_OK) == 0);
+ #endif
+diff --git a/libselinux/src/load_policy.c b/libselinux/src/load_policy.c
+index dc1e4b6..4338898 100644
+--- a/libselinux/src/load_policy.c
++++ b/libselinux/src/load_policy.c
+@@ -25,6 +25,9 @@
+ 
+ int security_load_policy(const void *data, size_t len)
+ {
++#ifdef __FreeBSD__
++	return sebsd_load(data, len);
++#else
+ 	char path[PATH_MAX];
+ 	int fd, ret;
+ 
+@@ -43,6 +46,7 @@ int security_load_policy(const void *data, size_t len)
+ 	if (ret < 0)
+ 		return -1;
+ 	return 0;
++#endif
+ }
+ 
+ 
+diff --git a/libselinux/src/policyvers.c b/libselinux/src/policyvers.c
+index e5aa2f3..cb22d3e 100644
+--- a/libselinux/src/policyvers.c
++++ b/libselinux/src/policyvers.c
+@@ -11,6 +11,13 @@
+ 
+ int security_policyvers(void)
+ {
++#ifdef __FreeBSD__
++	int vers;
++
++	if (sebsd_sysctl_int("security.mac.sebsd.policyvers", &vers) < 0)
++		return -1;
++	return vers;
++#else
+ 	int fd, ret;
+ 	char path[PATH_MAX];
+ 	char buf[20];
+@@ -39,5 +46,6 @@ int security_policyvers(void)
+ 		return -1;
+ 
+ 	return vers;
++#endif
+ }
+ 
+diff --git a/libselinux/src/procattr.c b/libselinux/src/procattr.c
+index b7a93a2..5437991 100644
+--- a/libselinux/src/procattr.c
++++ b/libselinux/src/procattr.c
+@@ -25,6 +25,7 @@ static pthread_key_t destructor_key;
+ static int destructor_key_initialized = 0;
+ static __thread char destructor_initialized;
+ 
++#ifndef __FreeBSD__
+ /* Bionic and glibc >= 2.30 declare gettid() system call wrapper in unistd.h and
+  * has a definition for it */
+ #ifdef __BIONIC__
+@@ -45,6 +46,7 @@ static pid_t selinux_gettid(void)
+ 	return syscall(__NR_gettid);
+ #endif
+ }
++#endif
+ 
+ static void procattr_thread_destructor(void __attribute__((unused)) *unused)
+ {
+@@ -83,6 +85,7 @@ static void init_procattr(void)
+ 	}
+ }
+ 
++#ifndef __FreeBSD__
+ static int openattr(pid_t pid, const char *attr, int flags)
+ {
+ 	int fd, rc;
+@@ -113,15 +116,18 @@ out:
+ 	free(path);
+ 	return fd;
+ }
++#endif
+ 
+ static int getprocattrcon_raw(char **context, pid_t pid, const char *attr,
+ 			      const char *prev_context)
+ {
++#ifndef __FreeBSD__
+ 	char *buf;
+ 	size_t size;
+ 	int fd;
+ 	ssize_t ret;
+ 	int errno_hold;
++#endif
+ 
+ 	__selinux_once(once, init_procattr);
+ 	init_thread_destructor();
+@@ -134,6 +140,9 @@ static int getprocattrcon_raw(char **context, pid_t pid, const char *attr,
+ 		return 0;
+ 	}
+ 
++#ifdef __FreeBSD__
++	return sebsd_getattr(pid, attr, context);
++#else
+ 	fd = openattr(pid, attr, O_RDONLY | O_CLOEXEC);
+ 	if (fd < 0)
+ 		return -1;
+@@ -170,6 +179,7 @@ static int getprocattrcon_raw(char **context, pid_t pid, const char *attr,
+ 	close(fd);
+ 	errno = errno_hold;
+ 	return ret;
++#endif
+ }
+ 
+ static int getprocattrcon(char **context, pid_t pid, const char *attr,
+@@ -191,9 +201,11 @@ static int getprocattrcon(char **context, pid_t pid, const char *attr,
+ static int setprocattrcon_raw(const char *context, const char *attr,
+ 			      char **prev_context)
+ {
++#ifndef __FreeBSD__
+ 	int fd;
+ 	ssize_t ret;
+ 	int errno_hold;
++#endif
+ 	char *context2 = NULL;
+ 
+ 	__selinux_once(once, init_procattr);
+@@ -205,6 +217,26 @@ static int setprocattrcon_raw(const char *context, const char *attr,
+ 	    && !strcmp(context, *prev_context))
+ 		return 0;
+ 
++#ifdef __FreeBSD__
++	if (context) {
++		context2 = strdup(context);
++		if (!context2)
++			return -1;
++	}
++	if (sebsd_setattr(attr, context) < 0) {
++		free(context2);
++		return -1;
++	}
++	/* The new current context applies to each thread: cache none. */
++	if (!strcmp(attr, "current")) {
++		free(context2);
++		return 0;
++	}
++	if (*prev_context != UNSET)
++		free(*prev_context);
++	*prev_context = context2;
++	return 0;
++#else
+ 	fd = openattr(0, attr, O_RDWR | O_CLOEXEC);
+ 	if (fd < 0)
+ 		return -1;
+@@ -234,6 +266,7 @@ out:
+ 		*prev_context = context2;
+ 		return 0;
+ 	}
++#endif
+ }
+ 
+ static int setprocattrcon(const char *context, const char *attr,
+diff --git a/libselinux/src/selinux_internal.h b/libselinux/src/selinux_internal.h
+index e4d4b48..25563c8 100644
+--- a/libselinux/src/selinux_internal.h
++++ b/libselinux/src/selinux_internal.h
+@@ -100,6 +100,24 @@ extern int selinux_page_size ;
+ 
+ extern int has_selinux_config ;
+ 
++#ifdef __FreeBSD__
++/* The FreeBSD backend on mac_sebsd(4), in freebsd.c. */
++extern int sebsd_enabled;
++void sebsd_init(void);
++int sebsd_sysctl_int(const char *name, int *value);
++int sebsd_sysctl_set_int(const char *name, int value);
++int sebsd_access(const char *scon, const char *tcon, security_class_t tclass,
++		 access_vector_t requested, struct av_decision *avd);
++int sebsd_create(const char *scon, const char *tcon, security_class_t tclass,
++		 const char *name, char **newcon);
++int sebsd_context(const char *con);
++int sebsd_initial(const char *name, char **con);
++int sebsd_class(const char *name, security_class_t *index, char **perms);
++int sebsd_load(const void *data, size_t len);
++int sebsd_getattr(pid_t pid, const char *attr, char **con);
++int sebsd_setattr(const char *attr, const char *con);
++#endif
++
+ #ifndef HAVE_STRLCPY
+ size_t strlcpy(char *dest, const char *src, size_t size);
+ #endif
+diff --git a/libselinux/src/sestatus.c b/libselinux/src/sestatus.c
+index fbe6430..e6e3b90 100644
+--- a/libselinux/src/sestatus.c
++++ b/libselinux/src/sestatus.c
+@@ -278,7 +278,9 @@ static int fallback_cb_policyload(int policyload)
+ int selinux_status_open(int fallback)
+ {
+ 	int		fd;
++#ifndef __FreeBSD__
+ 	char		path[PATH_MAX];
++#endif
+ 	long		pagesize;
+ 	uint32_t	seqno;
+ 
+@@ -286,17 +288,23 @@ int selinux_status_open(int fallback)
+ 		return (selinux_status == MAP_FAILED) ? 1 : 0;
+ 	}
+ 
++#ifndef __FreeBSD__
+ 	if (!selinux_mnt) {
+ 		errno = ENOENT;
+ 		return -1;
+ 	}
++#endif
+ 
+ 	pagesize = sysconf(_SC_PAGESIZE);
+ 	if (pagesize < 0)
+ 		return -1;
+ 
++#ifdef __FreeBSD__
++	fd = open("/dev/sebsd", O_RDONLY | O_CLOEXEC);
++#else
+ 	snprintf(path, sizeof(path), "%s/status", selinux_mnt);
+ 	fd = open(path, O_RDONLY | O_CLOEXEC);
++#endif
+ 	if (fd < 0)
+ 		goto error;
+ 
+diff --git a/libselinux/src/setenforce.c b/libselinux/src/setenforce.c
+index a87ff2d..7626c8f 100644
+--- a/libselinux/src/setenforce.c
++++ b/libselinux/src/setenforce.c
+@@ -11,6 +11,9 @@
+ 
+ int security_setenforce(int value)
+ {
++#ifdef __FreeBSD__
++	return sebsd_sysctl_set_int("security.mac.sebsd.enforce", !!value);
++#else
+ 	int fd, ret;
+ 	char path[PATH_MAX];
+ 	char buf[20];
+@@ -32,5 +35,6 @@ int security_setenforce(int value)
+ 		return -1;
+ 
+ 	return 0;
++#endif
+ }
+ 
+diff --git a/libselinux/src/stringrep.c b/libselinux/src/stringrep.c
+index 1b46022..524186c 100644
+--- a/libselinux/src/stringrep.c
++++ b/libselinux/src/stringrep.c
+@@ -49,19 +49,23 @@ static struct discover_class_node * get_class_cache_entry_value(security_class_t
+ 
+ static struct discover_class_node * discover_class(const char *s)
+ {
++#ifndef __FreeBSD__
+ 	int fd, ret;
+ 	char path[PATH_MAX];
+ 	char buf[20];
+ 	DIR *dir;
+ 	struct dirent *dentry;
+ 	size_t i;
++#endif
+ 
+ 	struct discover_class_node *node;
+ 
++#ifndef __FreeBSD__
+ 	if (!selinux_mnt) {
+ 		errno = ENOENT;
+ 		return NULL;
+ 	}
++#endif
+ 
+ 	if (strchr(s, '/') != NULL)
+ 		return NULL;
+@@ -81,6 +85,10 @@ static struct discover_class_node * discover_class(const char *s)
+ 	if (node->name == NULL)
+ 		goto err2;
+ 
++#ifdef __FreeBSD__
++	if (sebsd_class(s, &node->value, node->perms) < 0)
++		goto err3;
++#else
+ 	/* load up class index */
+ 	ret = snprintf(path, sizeof path, "%s/class/%s/index", selinux_mnt,s);
+ 	if (ret < 0 || (size_t)ret >= sizeof path)
+@@ -151,16 +159,19 @@ static struct discover_class_node * discover_class(const char *s)
+ 		dentry = readdir(dir);
+ 	}
+ 	closedir(dir);
++#endif
+ 
+ 	node->next = discover_class_cache;
+ 	discover_class_cache = node;
+ 
+ 	return node;
+ 
++#ifndef __FreeBSD__
+ err4:
+ 	closedir(dir);
+ 	for (i = 0; i < MAXVECTORS; i++)
+ 		free(node->perms[i]);
++#endif
+ err3:
+ 	free(node->name);
+ err2:
+-- 
+2.50.1 (Apple Git-155)
+
