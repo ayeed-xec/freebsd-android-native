@@ -1,0 +1,101 @@
+From 53e8166877d4ce88f40654a138335bfbb375a430 Mon Sep 17 00:00:00 2001
+From: AyeedShaikh <ayeedxec@gmail.com>
+Date: Fri, 30 Oct 2026 23:27:48 +0000
+Subject: [PATCH] toybox: Call ioprio, sched_attr and pivot_root on FreeBSD
+
+The freebsd-src fork of the project now has ioprio_get(2),
+ioprio_set(2), sched_setattr(2), sched_getattr(2) and pivot_root(2).
+ionice, iorenice, uclampset and pivot_root call them with syscall(2)
+and the SYS_ numbers, which bionic gives on Linux and on FreeBSD.
+linux_syscall() has no other user, so it goes.
+
+The FreeBSD calls use the FreeBSD policy numbers in struct sched_attr,
+as chrt does.  uclampset keeps the policy and the parameters, so only
+the clamp flags change, and the kernel gives EOPNOTSUPP for them, as a
+Linux kernel without the utilization clamp does.  pivot_root works in a
+jail.
+
+The project freebsd-android-native carries this patch (owner decision
+O17).
+---
+ lib/portability.h       | 8 --------
+ toys/other/ionice.c     | 4 ++--
+ toys/other/pivot_root.c | 2 +-
+ toys/other/uclampset.c  | 4 ++--
+ 4 files changed, 5 insertions(+), 13 deletions(-)
+
+diff --git a/lib/portability.h b/lib/portability.h
+index 4d3c63b..796a108 100644
+--- a/lib/portability.h
++++ b/lib/portability.h
+@@ -285,14 +285,6 @@ typedef float FLOAT;
+ pid_t xfork(void);
+ #endif
+ 
+-// Linux system calls that the kernel does not have fail with ENOSYS, as on a
+-// Linux kernel without them.
+-#ifdef __linux__
+-#define linux_syscall syscall
+-#else
+-#define linux_syscall(...) (errno = ENOSYS, -1)
+-#endif
+-
+ // gratuitously memsets ALL the extra space with zeroes (not just a terminator)
+ // but to make up for it truncating doesn't null terminate the output at all.
+ // There are occasions to use it, but it is NOT A GENERAL PURPOSE FUNCTION.
+diff --git a/toys/other/ionice.c b/toys/other/ionice.c
+index 5e3b404..97e1d38 100644
+--- a/toys/other/ionice.c
++++ b/toys/other/ionice.c
+@@ -44,7 +44,7 @@ GLOBALS(
+ 
+ static int xioprio_get(void)
+ {
+-  int p = linux_syscall(__NR_ioprio_get, 1, (int)TT.p);
++  int p = syscall(SYS_ioprio_get, 1, (int)TT.p);
+ 
+   if (p==-1) perror_exit("read priority");
+ 
+@@ -53,7 +53,7 @@ static int xioprio_get(void)
+ 
+ static void xioprio_set(void)
+ {
+-  if (-1 == linux_syscall(__NR_ioprio_set, 1, (int)TT.p, (int)((TT.c<<13)|TT.n)))
++  if (-1 == syscall(SYS_ioprio_set, 1, (int)TT.p, (int)((TT.c<<13)|TT.n)))
+     if (!FLAG(t)) perror_exit("set priority");
+ }
+ 
+diff --git a/toys/other/pivot_root.c b/toys/other/pivot_root.c
+index 1dc085a..426925b 100644
+--- a/toys/other/pivot_root.c
++++ b/toys/other/pivot_root.c
+@@ -24,6 +24,6 @@ config PIVOT_ROOT
+ 
+ void pivot_root_main(void)
+ {
+-  if (linux_syscall(__NR_pivot_root, toys.optargs[0], toys.optargs[1]))
++  if (syscall(SYS_pivot_root, toys.optargs[0], toys.optargs[1]))
+     perror_exit("'%s' -> '%s'", toys.optargs[0], toys.optargs[1]);
+ }
+diff --git a/toys/other/uclampset.c b/toys/other/uclampset.c
+index e7711e0..3de32ae 100644
+--- a/toys/other/uclampset.c
++++ b/toys/other/uclampset.c
+@@ -44,12 +44,12 @@ static void do_uclampset(pid_t pid)
+   char *comm, buf[32];
+ 
+   if (FLAG(R)|FLAG(m)|FLAG(M)) {
+-    if (linux_syscall(__NR_sched_setattr, pid, sa, 0))
++    if (syscall(SYS_sched_setattr, pid, sa, 0))
+       perror_exit("sched_setattr for pid %d", pid);
+   } else {
+     sprintf(buf, "/proc/%u/comm", pid);
+     comm = chomp(xreadfile(buf, 0, 0));
+-    if (linux_syscall(__NR_sched_getattr, pid, sa, *sa, 0))
++    if (syscall(SYS_sched_getattr, pid, sa, *sa, 0))
+       perror_exit("sched_getattr for pid %d", pid);
+     printf("%s (%d) util_clamp: min: %u max: %u\n", comm, pid, sa[12], sa[13]);
+     free(comm);
+-- 
+2.56.0
+
