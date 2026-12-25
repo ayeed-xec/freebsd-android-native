@@ -889,6 +889,7 @@ static_test(hello_static)
 static_test(ssp_test)
 static_test(thread_test)
 static_test(signal_test)
+static_test(nbd_test_server)
 
 # A dynamic program: PT_INTERP /system/bin/linker64, DT_NEEDED libc.so.
 function(dynamic_test name src)

@@ -1,0 +1,245 @@
+From fe96d8e34272ead70c94e9004b5d3ad61db1f93d Mon Sep 17 00:00:00 2001
+From: AyeedShaikh <ayeedxec@gmail.com>
+Date: Fri, 30 Oct 2026 22:50:17 +0000
+Subject: [PATCH] toybox: Serve nbd-client's device with GEOM Gate on FreeBSD
+
+FreeBSD has no nbd driver.  nbd-client now makes the device a GEOM Gate
+provider with the name of its argument (/dev/nbd0 gives nbd0), the size
+of the export rounded down to -b, and read only when the server says so.
+It then serves the requests of /dev/ggctl, as the Linux driver does in
+NBD_DO_IT: read, write, and flush and trim when the server takes them.
+Another request gives EOPNOTSUPP, and an error of the server gives EIO,
+as on Linux.  When the connection goes, or on SIGINT or SIGTERM, the
+provider goes.
+
+nbd_gate.h has the parts of FreeBSD's <geom/gate/g_gate.h> and
+<sys/bio.h> that the command needs; tools/parity/abi_probe.c of the
+project checks their layout against FreeBSD.
+
+The project freebsd-android-native carries this patch (owner decision
+O17).
+---
+ toys/other/nbd_client.c | 106 +++++++++++++++++++++++++++++++++++++++-
+ toys/other/nbd_gate.h   |  56 +++++++++++++++++++++
+ 2 files changed, 161 insertions(+), 1 deletion(-)
+ create mode 100644 toys/other/nbd_gate.h
+
+diff --git a/toys/other/nbd_client.c b/toys/other/nbd_client.c
+index 636c64c..1c15c57 100644
+--- a/toys/other/nbd_client.c
++++ b/toys/other/nbd_client.c
+@@ -23,22 +23,115 @@ config NBD_CLIENT
+ 
+ #define FOR_nbd_client
+ #include "toys.h"
++#ifdef __FreeBSD__
++#include "nbd_gate.h"
++#else
+ #include <linux/nbd.h>
++#endif
+ 
+ GLOBALS(
+   long b;
+ 
+-  int nbd;
++  int nbd, unit;
+ )
+ 
+ static void sig_cleanup(int catch)
+ {
++#ifdef __FreeBSD__
++  struct g_gate_ctl_destroy ggd = {.gctl_version = G_GATE_VERSION,
++    .gctl_unit = TT.unit, .gctl_force = 1};
++
++  // The provider goes, and its requests fail.
++  ioctl(TT.nbd, G_GATE_CMD_DESTROY, &ggd);
++#else
+   // Flush on the way out
+   ioctl(TT.nbd, NBD_CLEAR_QUE);
+   ioctl(TT.nbd, NBD_CLEAR_SOCK);
++#endif
+   _exit(catch ? 128+catch : 0);
+ }
+ 
++#ifdef __FreeBSD__
++// FreeBSD has no nbd driver. The device is a GEOM Gate provider, which this
++// command serves through /dev/ggctl as the Linux driver serves the device in
++// NBD_DO_IT: each request of the provider goes to the server, one at a time,
++// and the reply goes back to the provider. Return when the connection or the
++// provider goes.
++static void nbd_gate(int sock, char *device, unsigned long long devsize,
++  int flags)
++{
++  struct g_gate_ctl_create ggc;
++  struct g_gate_ctl_io ggio;
++  unsigned long long *ll = (void *)toybuf;
++  unsigned short *ss = (void *)toybuf;
++  unsigned *uu = (void *)toybuf;
++  char *s = device, *buf = 0;
++  off_t size = 0;
++  int type;
++
++  memset(&ggc, 0, sizeof(ggc));
++  ggc.gctl_version = G_GATE_VERSION;
++  ggc.gctl_mediasize = devsize/TT.b*TT.b;
++  ggc.gctl_sectorsize = TT.b;
++  // Locally respect read only exports
++  if (flags&2) ggc.gctl_flags = G_GATE_FLAG_READONLY;
++  ggc.gctl_unit = G_GATE_NAME_GIVEN;
++  strstart(&s, "/dev/");
++  xstrncpy(ggc.gctl_name, s, sizeof(ggc.gctl_name));
++  xioctl(TT.nbd, G_GATE_CMD_CREATE, &ggc);
++  TT.unit = ggc.gctl_unit;
++
++  for (;;) {
++    memset(&ggio, 0, sizeof(ggio));
++    ggio.gctl_version = G_GATE_VERSION;
++    ggio.gctl_unit = TT.unit;
++    ggio.gctl_data = buf;
++    ggio.gctl_length = size;
++    if (ioctl(TT.nbd, G_GATE_CMD_START, &ggio)) {
++      if (errno == EINTR) continue;
++      break;
++    }
++    // A write that does not fit stays queued and tells the size it needs.
++    if (ggio.gctl_length > size)
++      ggio.gctl_data = buf = xrealloc(buf, size = ggio.gctl_length);
++    if (ggio.gctl_error == ENOMEM) continue;
++    if (ggio.gctl_error) break;
++
++    // NBD request types: 0 read, 1 write, 3 flush, 4 trim. The server tells
++    // in its flags if it takes a flush (4) or a trim (32).
++    if (ggio.gctl_cmd == BIO_READ) type = 0;
++    else if (ggio.gctl_cmd == BIO_WRITE) type = 1;
++    else if (ggio.gctl_cmd == BIO_FLUSH && (flags&4)) type = 3;
++    else if (ggio.gctl_cmd == BIO_DELETE && (flags&32)) type = 4;
++    else type = -1;
++    ggio.gctl_error = ggio.gctl_cmd == BIO_DELETE ? EOPNOTSUPP : 0;
++    if (type != -1) {
++      uu[0] = SWAP_BE32(0x25609513);
++      ss[2] = 0;
++      ss[3] = SWAP_BE16(type);
++      ll[1] = SWAP_BE64(ggio.gctl_seq);
++      ll[2] = SWAP_BE64(ggio.gctl_offset);
++      uu[6] = SWAP_BE32(ggio.gctl_length);
++      if (writeall(sock, toybuf, 28) != 28
++          || (type == 1 && writeall(sock, buf, ggio.gctl_length)
++            != ggio.gctl_length)
++          || readall(sock, toybuf, 16) != 16
++          || SWAP_BE32(uu[0]) != 0x67446698 || SWAP_BE64(ll[1]) != ggio.gctl_seq
++          || (!type && !uu[1] && readall(sock, buf, ggio.gctl_length)
++            != ggio.gctl_length)) {
++        ggio.gctl_error = EIO;
++        ioctl(TT.nbd, G_GATE_CMD_DONE, &ggio);
++        break;
++      }
++      // As the Linux driver, give EIO for each error of the server.
++      ggio.gctl_error = uu[1] ? EIO : 0;
++    }
++    if (ioctl(TT.nbd, G_GATE_CMD_DONE, &ggio)) break;
++  }
++  if (CFG_TOYBOX_FREE) free(buf);
++}
++#endif
++
+ void nbd_client_main(void)
+ {
+   int sock = -1, flags, temp;
+@@ -54,7 +147,12 @@ void nbd_client_main(void)
+   dup2(222, 2);
+   close(222);
+ 
++#ifdef __FreeBSD__
++  TT.nbd = xopen("/dev/" G_GATE_CTL_NAME, O_RDWR);
++  TT.unit = -1;
++#else
+   TT.nbd = xopen(device, O_RDWR);
++#endif
+   xsignal(SIGINT, sig_cleanup);
+   xsignal(SIGTERM, sig_cleanup);
+ 
+@@ -71,6 +169,11 @@ void nbd_client_main(void)
+     devsize = SWAP_BE64(*(unsigned long long *)(toybuf+16));
+     flags = SWAP_BE32(*(int *)(toybuf+24));
+ 
++#ifdef __FreeBSD__
++    if (FLAG(s)) mlockall(MCL_CURRENT|MCL_FUTURE);
++    nbd_gate(sock, device, devsize, flags);
++    sig_cleanup(0);
++#else
+     // Use 4k block size
+     ioctl(TT.nbd, NBD_SET_BLKSIZE, TT.b);
+     ioctl(TT.nbd, NBD_SET_SIZE_BLOCKS, devsize/TT.b); // rounds down
+@@ -105,6 +208,7 @@ void nbd_client_main(void)
+     if (ioctl(TT.nbd, NBD_DO_IT)>=0 || errno==EBADR) break;
+     close(sock);
+     ioctl(TT.nbd, NBD_CLEAR_QUE);
++#endif
+   }
+ 
+   // Flush queue and exit.
+diff --git a/toys/other/nbd_gate.h b/toys/other/nbd_gate.h
+new file mode 100644
+index 0000000..59cd8ae
+--- /dev/null
++++ b/toys/other/nbd_gate.h
+@@ -0,0 +1,56 @@
++/* nbd_gate.h - the GEOM Gate interface of FreeBSD that nbd-client uses
++ *
++ * Copyright 2026 Ayeed Shaikh <Ayeed.AI10@race.reva.edu.in>
++ *
++ * The parts of FreeBSD's <geom/gate/g_gate.h> and <sys/bio.h> that a
++ * program needs to serve a GEOM Gate disk. tools/parity/abi_probe.c of
++ * freebsd-android-native checks them against the FreeBSD headers.
++ */
++
++#include <limits.h>
++#include <stdint.h>
++#include <sys/ioctl.h>
++#include <sys/types.h>
++
++#define G_GATE_CTL_NAME "ggctl"
++#define G_GATE_VERSION 3
++#define G_GATE_INFOSIZE 2048
++#define G_GATE_FLAG_READONLY 1
++#define G_GATE_NAME_GIVEN (-2)
++
++// The commands of a request
++#define BIO_READ 1
++#define BIO_WRITE 2
++#define BIO_DELETE 3
++#define BIO_FLUSH 5
++
++struct g_gate_ctl_create {
++  unsigned gctl_version;
++  off_t gctl_mediasize;
++  unsigned gctl_sectorsize, gctl_flags, gctl_maxcount, gctl_timeout;
++  char gctl_name[NAME_MAX], gctl_info[G_GATE_INFOSIZE],
++    gctl_readprov[NAME_MAX];
++  off_t gctl_readoffset;
++  int gctl_unit;
++};
++
++struct g_gate_ctl_destroy {
++  unsigned gctl_version;
++  int gctl_unit, gctl_force;
++  char gctl_name[NAME_MAX];
++};
++
++struct g_gate_ctl_io {
++  unsigned gctl_version;
++  int gctl_unit;
++  uintptr_t gctl_seq;
++  unsigned gctl_cmd;
++  off_t gctl_offset, gctl_length;
++  void *gctl_data;
++  int gctl_error;
++};
++
++#define G_GATE_CMD_CREATE _IOWR('m', 0, struct g_gate_ctl_create)
++#define G_GATE_CMD_DESTROY _IOWR('m', 2, struct g_gate_ctl_destroy)
++#define G_GATE_CMD_START _IOWR('m', 4, struct g_gate_ctl_io)
++#define G_GATE_CMD_DONE _IOWR('m', 5, struct g_gate_ctl_io)
+-- 
+2.56.0
+
