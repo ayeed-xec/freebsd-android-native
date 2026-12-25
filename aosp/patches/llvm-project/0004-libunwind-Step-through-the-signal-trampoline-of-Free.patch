@@ -1,0 +1,152 @@
+From b9ff31b45680fcbaca849f87ec31727124173f50 Mon Sep 17 00:00:00 2001
+From: AyeedShaikh <ayeedxec@gmail.com>
+Date: Mon, 2 Nov 2026 19:44:22 +0000
+Subject: [PATCH] [libunwind] Step through the signal trampoline of FreeBSD on
+ arm64
+
+libunwind steps through a signal frame only on Linux and Haiku.  The
+FreeBSD kernel calls a signal handler from a trampoline that has no
+unwind info, so a backtrace in a signal handler stops at the handler.
+
+For bionic on FreeBSD arm64, find the trampoline with the
+kern.proc.sigtramp sysctl.  Then read the registers of the interrupted
+code from the ucontext_t of the kernel's struct sigframe, which is at
+the stack pointer of the trampoline.
+
+The project freebsd-android-native carries this patch (ADR 0004,
+section 8, item T2).
+---
+ libunwind/src/UnwindCursor.hpp | 75 +++++++++++++++++++++++++++++++---
+ 1 file changed, 70 insertions(+), 5 deletions(-)
+
+diff --git a/libunwind/src/UnwindCursor.hpp b/libunwind/src/UnwindCursor.hpp
+index 5838dbca..edd2a296 100644
+--- a/libunwind/src/UnwindCursor.hpp
++++ b/libunwind/src/UnwindCursor.hpp
+@@ -48,6 +48,15 @@
+ #define _LIBUNWIND_CHECK_HAIKU_SIGRETURN 1
+ #endif
+ 
++#if defined(__BIONIC__) && defined(__FreeBSD__) &&                             \
++    defined(_LIBUNWIND_IS_NATIVE_ONLY) && defined(_LIBUNWIND_TARGET_AARCH64)
++#include <signal.h>
++#include <stddef.h>
++#include <sys/sysctl.h>
++#include <unistd.h>
++#define _LIBUNWIND_CHECK_FREEBSD_SIGRETURN 1
++#endif
++
+ #include "AddressSpace.hpp"
+ #include "CompactUnwinder.hpp"
+ #include "config.h"
+@@ -1055,7 +1064,8 @@ private:
+   template <typename Registers> int stepThroughSigReturn(Registers &) {
+     return UNW_STEP_END;
+   }
+-#elif defined(_LIBUNWIND_CHECK_HAIKU_SIGRETURN)
++#elif defined(_LIBUNWIND_CHECK_HAIKU_SIGRETURN) ||                             \
++    defined(_LIBUNWIND_CHECK_FREEBSD_SIGRETURN)
+   bool setInfoForSigReturn();
+   int stepThroughSigReturn();
+ #endif
+@@ -1371,7 +1381,8 @@ private:
+   bool             _unwindInfoMissing;
+   bool             _isSignalFrame;
+ #if defined(_LIBUNWIND_CHECK_LINUX_SIGRETURN) ||                               \
+-    defined(_LIBUNWIND_CHECK_HAIKU_SIGRETURN)
++    defined(_LIBUNWIND_CHECK_HAIKU_SIGRETURN) ||                               \
++    defined(_LIBUNWIND_CHECK_FREEBSD_SIGRETURN)
+   bool             _isSigReturn = false;
+ #endif
+ #ifdef _LIBUNWIND_TRACE_RET_INJECT
+@@ -2725,7 +2736,8 @@ int UnwindCursor<A, R>::stepWithTBTable(pint_t pc, tbtable *TBTable,
+ template <typename A, typename R>
+ void UnwindCursor<A, R>::setInfoBasedOnIPRegister(bool isReturnAddress) {
+ #if defined(_LIBUNWIND_CHECK_LINUX_SIGRETURN) ||                               \
+-    defined(_LIBUNWIND_CHECK_HAIKU_SIGRETURN)
++    defined(_LIBUNWIND_CHECK_HAIKU_SIGRETURN) ||                               \
++    defined(_LIBUNWIND_CHECK_FREEBSD_SIGRETURN)
+   _isSigReturn = false;
+ #endif
+ 
+@@ -2858,7 +2870,8 @@ void UnwindCursor<A, R>::setInfoBasedOnIPRegister(bool isReturnAddress) {
+ #endif // #if defined(_LIBUNWIND_SUPPORT_DWARF_UNWIND)
+ 
+ #if defined(_LIBUNWIND_CHECK_LINUX_SIGRETURN) ||                               \
+-    defined(_LIBUNWIND_CHECK_HAIKU_SIGRETURN)
++    defined(_LIBUNWIND_CHECK_HAIKU_SIGRETURN) ||                               \
++    defined(_LIBUNWIND_CHECK_FREEBSD_SIGRETURN)
+   if (setInfoForSigReturn())
+     return;
+ #endif
+@@ -3254,6 +3267,57 @@ int UnwindCursor<A, R>::stepThroughSigReturn() {
+ }
+ #endif // defined(_LIBUNWIND_CHECK_HAIKU_SIGRETURN)
+ 
++#if defined(_LIBUNWIND_CHECK_FREEBSD_SIGRETURN)
++template <typename A, typename R>
++bool UnwindCursor<A, R>::setInfoForSigReturn() {
++  // The FreeBSD kernel calls a signal handler from a trampoline that has no
++  // unwind info. The kern.proc.sigtramp sysctl gives its bounds.
++  int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_SIGTRAMP, getpid()};
++  struct kinfo_sigtramp kst;
++  size_t len = sizeof(kst);
++  if (sysctl(mib, 4, &kst, &len, NULL, 0) != 0)
++    return false;
++  pint_t pc = static_cast<pint_t>(this->getReg(UNW_REG_IP));
++  pint_t start = reinterpret_cast<pint_t>(kst.ksigtramp_start);
++  pint_t end = reinterpret_cast<pint_t>(kst.ksigtramp_end);
++  if (pc < start || pc >= end)
++    return false;
++
++  _info = {};
++  _info.start_ip = start;
++  _info.end_ip = end;
++  _isSigReturn = true;
++  return true;
++}
++
++template <typename A, typename R>
++int UnwindCursor<A, R>::stepThroughSigReturn() {
++  // In the trampoline, sp points to the kernel's struct sigframe: the
++  // siginfo_t, then the ucontext_t of the interrupted code.
++  struct sigframe {
++    siginfo_t sf_si;
++    ucontext_t sf_uc;
++  };
++  const pint_t gp = _registers.getSP() + offsetof(sigframe, sf_uc) +
++                    offsetof(ucontext_t, uc_mcontext.mc_gpregs);
++
++  for (int i = 0; i < 30; ++i) {
++    pint_t addr = gp + offsetof(struct gpregs, gp_x) +
++                  static_cast<pint_t>(i * 8);
++    _registers.setRegister(UNW_AARCH64_X0 + i, _addressSpace.get64(addr));
++  }
++  _registers.setRegister(
++      UNW_AARCH64_LR,
++      _addressSpace.get64(gp + offsetof(struct gpregs, gp_lr)));
++  _registers.setSP(
++      _addressSpace.get64(gp + offsetof(struct gpregs, gp_sp)));
++  _registers.setIP(
++      _addressSpace.get64(gp + offsetof(struct gpregs, gp_elr)));
++  _isSignalFrame = true;
++  return UNW_STEP_SUCCESS;
++}
++#endif // defined(_LIBUNWIND_CHECK_FREEBSD_SIGRETURN)
++
+ template <typename A, typename R> int UnwindCursor<A, R>::step(bool stage2) {
+   (void)stage2;
+   // Bottom of stack is defined is when unwind info cannot be found.
+@@ -3263,7 +3327,8 @@ template <typename A, typename R> int UnwindCursor<A, R>::step(bool stage2) {
+   // Use unwinding info to modify register set as if function returned.
+   int result;
+ #if defined(_LIBUNWIND_CHECK_LINUX_SIGRETURN) ||                               \
+-    defined(_LIBUNWIND_CHECK_HAIKU_SIGRETURN)
++    defined(_LIBUNWIND_CHECK_HAIKU_SIGRETURN) ||                               \
++    defined(_LIBUNWIND_CHECK_FREEBSD_SIGRETURN)
+   if (_isSigReturn) {
+     result = this->stepThroughSigReturn();
+   } else
+-- 
+2.56.0
+
