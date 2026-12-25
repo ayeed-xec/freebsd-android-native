@@ -79,12 +79,11 @@ aosp_library(gtest_isolated_main
     FLAGS -Wall -Werror -Wextra
     INCLUDES "${GTEST_ISOLATED}/include" "${GTEST}/include")
 
-# libcutils_sockets and libcutils, the android target, without
-# iosched_policy.cpp and uevent.cpp, which need linux-compat headers that
-# bionic-freebsd does not have yet.  ashmem-dev.cpp uses memfd, as
-# sys.use_memfd=true in the build.prop of the jail tells it.  libcutils
-# has libcutils_sockets in it; only libcutils adds -Wall and -Wextra to
-# the flags of libcutils_defaults.
+# libcutils_sockets and libcutils, the android target, without uevent.cpp,
+# which needs linux-compat headers that bionic-freebsd does not have yet.
+# ashmem-dev.cpp uses memfd, as sys.use_memfd=true in the build.prop of the
+# jail tells it.  libcutils has libcutils_sockets in it; only libcutils adds
+# -Wall and -Wextra to the flags of libcutils_defaults.
 set(LIBCUTILS_SOCKETS_SRCS sockets.cpp android_get_control_file.cpp
     socket_inaddr_any_server_unix.cpp socket_local_client_unix.cpp
     socket_local_server_unix.cpp socket_network_client_unix.cpp
@@ -98,7 +97,7 @@ set(LIBCUTILS_SRCS config_utils.cpp load_file.cpp native_handle.cpp
     properties.cpp record_stream.cpp strlcpy.c canned_fs_config.cpp
     fs_config.cpp fs.cpp hashmap.cpp multiuser.cpp str_parms.cpp
     android_reboot.cpp klog.cpp partition_utils.cpp qtaguid.cpp
-    trace-dev.cpp ashmem-dev.cpp)
+    trace-dev.cpp ashmem-dev.cpp iosched_policy.cpp)
 list(TRANSFORM LIBCUTILS_SRCS PREPEND "${LIBCUTILS}/")
 # -Wextra turns on the clang 22 warning about designated initializers
 # again, which AOSP's clang does not give.
@@ -286,6 +285,18 @@ add_test(NAME libutils_freebsd_test COMMAND ${RUN_SUITE}
     "${CMAKE_CURRENT_SOURCE_DIR}/libutils_freebsd_test.excluded"
     "$<TARGET_FILE:linker64>" "$<TARGET_FILE:libutils_freebsd_test>")
 set_tests_properties(libutils_freebsd_test PROPERTIES
+    ENVIRONMENT "LD_LIBRARY_PATH=${GEN};${RUN_SUITE_PATH}")
+
+# libcutils_freebsd_test: android_set_ioprio() on bionic-freebsd.
+system_test(libcutils_freebsd_test
+    SRCS "${CMAKE_CURRENT_SOURCE_DIR}/libcutils_freebsd_test.cpp"
+    LIBS gtest_main cutils
+    FLAGS -Wall -Wextra -Werror)
+add_test(NAME libcutils_freebsd_test COMMAND ${RUN_SUITE}
+    -j "${GEN}/bionic-tests-jail.conf"
+    "${CMAKE_CURRENT_SOURCE_DIR}/libcutils_freebsd_test.excluded"
+    "$<TARGET_FILE:linker64>" "$<TARGET_FILE:libcutils_freebsd_test>")
+set_tests_properties(libcutils_freebsd_test PROPERTIES
     ENVIRONMENT "LD_LIBRARY_PATH=${GEN};${RUN_SUITE_PATH}")
 
 # zlib_tests: the cc_test of external/zlib, with libz.so and the static
