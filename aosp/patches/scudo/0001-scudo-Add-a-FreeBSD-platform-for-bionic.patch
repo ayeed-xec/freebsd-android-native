@@ -1,4 +1,4 @@
-From 3f6870b998e79a790bb5fc05abf0ef67328a375b Mon Sep 17 00:00:00 2001
+From 7f788a355882be2d4b4779fd1a0bb2e177474adb Mon Sep 17 00:00:00 2001
 From: AyeedShaikh <ayeedxec@gmail.com>
 Date: Mon, 19 Oct 2026 20:30:00 +0000
 Subject: [PATCH] scudo: Add a FreeBSD platform for bionic
@@ -11,18 +11,20 @@ anonymous mappings because MADV_FREE can keep old contents.
 Use the public _umtx_op interface and Android allocator logging.
 Count resident pages with mincore and the FreeBSD MINCORE_INCORE bit.
 Keep the other platforms' default query unchanged.
+Name each map through prctl(PR_SET_VMA), as the Linux platform does;
+bionic-freebsd gives the name to mname(2).
 ---
  Android.bp                  |   1 +
  standalone/common.h         |   1 +
- standalone/freebsd.cpp      | 206 ++++++++++++++++++++++++++++++++++++
- standalone/freebsd.h        |  24 +++++
+ standalone/freebsd.cpp      | 211 ++++++++++++++++++++++++++++++++++++
+ standalone/freebsd.h        |  24 ++++
  standalone/mem_map.cpp      |   2 +
  standalone/mem_map.h        |   2 +-
  standalone/mutex.h          |   2 +-
- standalone/platform.h       |   6 ++
+ standalone/platform.h       |   6 +
  standalone/report_linux.cpp |   4 +-
  standalone/report_linux.h   |   4 +-
- 10 files changed, 246 insertions(+), 6 deletions(-)
+ 10 files changed, 251 insertions(+), 6 deletions(-)
  create mode 100644 standalone/freebsd.cpp
  create mode 100644 standalone/freebsd.h
 
@@ -52,10 +54,10 @@ index b271689..a85ce42 100644
  #include "trusty.h"
 diff --git a/standalone/freebsd.cpp b/standalone/freebsd.cpp
 new file mode 100644
-index 0000000..15119b6
+index 0000000..c52b3f6
 --- /dev/null
 +++ b/standalone/freebsd.cpp
-@@ -0,0 +1,206 @@
+@@ -0,0 +1,211 @@
 +//===-- freebsd.cpp ---------------------------------------------*- C++ -*-===//
 +//
 +// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
@@ -79,6 +81,7 @@ index 0000000..15119b6
 +#include <stdlib.h>
 +#include <string.h>
 +#include <sys/mman.h>
++#include <sys/prctl.h>
 +#include <sys/random.h>
 +#include <sys/umtx.h>
 +#include <time.h>
@@ -92,7 +95,7 @@ index 0000000..15119b6
 +
 +void NORETURN die() { abort(); }
 +
-+void *map(void *Addr, uptr Size, UNUSED const char *Name, uptr Flags,
++void *map(void *Addr, uptr Size, const char *Name, uptr Flags,
 +          UNUSED MapPlatformData *Data) {
 +  CHECK_EQ(Flags & MAP_MEMTAG, 0U);
 +  const bool NoAccess = Flags & MAP_NOACCESS;
@@ -107,6 +110,10 @@ index 0000000..15119b6
 +      reportMapError(errno == ENOMEM ? Size : 0);
 +    return nullptr;
 +  }
++  // As the Linux platform does: bionic-freebsd gives the name to mname(2).
++  // A reservation is a MAP_GUARD, which takes no name; its later map does.
++  if (Name)
++    prctl(PR_SET_VMA, PR_SET_VMA_ANON_NAME, P, Size, Name);
 +  return P;
 +}
 +
