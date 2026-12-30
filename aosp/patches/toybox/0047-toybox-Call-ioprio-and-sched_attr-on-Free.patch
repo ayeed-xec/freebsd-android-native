@@ -1,28 +1,26 @@
 From 53e8166877d4ce88f40654a138335bfbb375a430 Mon Sep 17 00:00:00 2001
 From: AyeedShaikh <ayeedxec@gmail.com>
 Date: Fri, 30 Oct 2026 23:27:48 +0000
-Subject: [PATCH] toybox: Call ioprio, sched_attr and pivot_root on FreeBSD
+Subject: [PATCH] toybox: Call ioprio and sched_attr on FreeBSD
 
 The freebsd-src fork of the project now has ioprio_get(2),
-ioprio_set(2), sched_setattr(2), sched_getattr(2) and pivot_root(2).
-ionice, iorenice, uclampset and pivot_root call them with syscall(2)
+ioprio_set(2), sched_setattr(2) and sched_getattr(2).
+ionice, iorenice and uclampset call them with syscall(2)
 and the SYS_ numbers, which bionic gives on Linux and on FreeBSD.
 linux_syscall() has no other user, so it goes.
 
 The FreeBSD calls use the FreeBSD policy numbers in struct sched_attr,
 as chrt does.  uclampset keeps the policy and the parameters, so only
 the clamp flags change, and the kernel gives EOPNOTSUPP for them, as a
-Linux kernel without the utilization clamp does.  pivot_root works in a
-jail.
+Linux kernel without the utilization clamp does.
 
 The project freebsd-android-native carries this patch (owner decision
 O17).
 ---
- lib/portability.h       | 8 --------
- toys/other/ionice.c     | 4 ++--
- toys/other/pivot_root.c | 2 +-
- toys/other/uclampset.c  | 4 ++--
- 4 files changed, 5 insertions(+), 13 deletions(-)
+ lib/portability.h      | 8 --------
+ toys/other/ionice.c    | 4 ++--
+ toys/other/uclampset.c | 4 ++--
+ 3 files changed, 4 insertions(+), 12 deletions(-)
 
 diff --git a/lib/portability.h b/lib/portability.h
 index 4d3c63b..796a108 100644
@@ -65,18 +63,6 @@ index 5e3b404..97e1d38 100644
      if (!FLAG(t)) perror_exit("set priority");
  }
  
-diff --git a/toys/other/pivot_root.c b/toys/other/pivot_root.c
-index 1dc085a..426925b 100644
---- a/toys/other/pivot_root.c
-+++ b/toys/other/pivot_root.c
-@@ -24,6 +24,6 @@ config PIVOT_ROOT
- 
- void pivot_root_main(void)
- {
--  if (linux_syscall(__NR_pivot_root, toys.optargs[0], toys.optargs[1]))
-+  if (syscall(SYS_pivot_root, toys.optargs[0], toys.optargs[1]))
-     perror_exit("'%s' -> '%s'", toys.optargs[0], toys.optargs[1]);
- }
 diff --git a/toys/other/uclampset.c b/toys/other/uclampset.c
 index e7711e0..3de32ae 100644
 --- a/toys/other/uclampset.c
