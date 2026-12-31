@@ -5,9 +5,11 @@ Subject: [PATCH] toybox: Call ioprio and sched_attr on FreeBSD
 
 The freebsd-src fork of the project now has ioprio_get(2),
 ioprio_set(2), sched_setattr(2) and sched_getattr(2).
-ionice, iorenice and uclampset call them with syscall(2)
+ionice and uclampset call them with syscall(2)
 and the SYS_ numbers, which bionic gives on Linux and on FreeBSD.
-linux_syscall() has no other user, so it goes.
+linux_syscall() stays in lib/portability.h: pivot_root still calls it
+(patch 0002), so pivot_root keeps failing with ENOSYS on the fork,
+which has no pivot_root.
 
 The FreeBSD calls use the FreeBSD policy numbers in struct sched_attr,
 as chrt does.  uclampset keeps the policy and the parameters, so only
@@ -17,30 +19,10 @@ Linux kernel without the utilization clamp does.
 The project freebsd-android-native carries this patch (owner decision
 O17).
 ---
- lib/portability.h      | 8 --------
  toys/other/ionice.c    | 4 ++--
  toys/other/uclampset.c | 4 ++--
- 3 files changed, 4 insertions(+), 12 deletions(-)
+ 2 files changed, 4 insertions(+), 4 deletions(-)
 
-diff --git a/lib/portability.h b/lib/portability.h
-index 4d3c63b..796a108 100644
---- a/lib/portability.h
-+++ b/lib/portability.h
-@@ -285,14 +285,6 @@ typedef float FLOAT;
- pid_t xfork(void);
- #endif
- 
--// Linux system calls that the kernel does not have fail with ENOSYS, as on a
--// Linux kernel without them.
--#ifdef __linux__
--#define linux_syscall syscall
--#else
--#define linux_syscall(...) (errno = ENOSYS, -1)
--#endif
--
- // gratuitously memsets ALL the extra space with zeroes (not just a terminator)
- // but to make up for it truncating doesn't null terminate the output at all.
- // There are occasions to use it, but it is NOT A GENERAL PURPOSE FUNCTION.
 diff --git a/toys/other/ionice.c b/toys/other/ionice.c
 index 5e3b404..97e1d38 100644
 --- a/toys/other/ionice.c
