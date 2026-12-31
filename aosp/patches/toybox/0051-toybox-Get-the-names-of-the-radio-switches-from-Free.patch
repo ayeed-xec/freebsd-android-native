@@ -1,0 +1,67 @@
+From a1bbd22ddcaca130bed7553f5af5b9120a7a1265 Mon Sep 17 00:00:00 2001
+From: AyeedShaikh <ayeedxec@gmail.com>
+Date: Tue, 3 Nov 2026 01:19:19 +0530
+Subject: [PATCH] toybox: Get the names of the radio switches from FreeBSD
+ rfkill(4)
+
+rfkill list reads the name and the type of each switch from
+/sys/class/rfkill/rfkillN/uevent.  FreeBSD has no such file.  The
+rfkill(4) driver of the freebsd-src fork gives the name of a switch
+with the RFKILLIOCGNAME ioctl, and the event gives its type.  On
+FreeBSD, rfkill list gets the name with the ioctl and shows the type
+with the names of the types that rfkill block takes.
+
+The project freebsd-android-native carries this patch (owner decision
+O17).
+---
+ toys/net/rfkill.c | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/toys/net/rfkill.c b/toys/net/rfkill.c
+index 47e7ab2..2a07dd8 100644
+--- a/toys/net/rfkill.c
++++ b/toys/net/rfkill.c
+@@ -27,6 +27,15 @@ config RFKILL
+ #define FOR_rfkill
+ #include "toys.h"
+ #include <linux/rfkill.h>
++#ifdef __FreeBSD__
++// FreeBSD has no /sys/class/rfkill. rfkill(4) gives the name of a switch
++// with the RFKILLIOCGNAME ioctl.
++struct rfkill_name {
++  unsigned idx;
++  char name[32];
++};
++#define RFKILLIOCGNAME _IOWR('R', 1, struct rfkill_name)
++#endif
+ 
+ void rfkill_main(void)
+ {
+@@ -82,6 +91,16 @@ void rfkill_main(void)
+       if ((tid > 0 && tid != rfevent.type) || (idx != -1 && idx != rfevent.idx))
+         continue;
+ 
++#ifdef __FreeBSD__
++      struct rfkill_name rn = {.idx = rfevent.idx};
++      char *types[] = {"all", "wlan", "bluetooth", "uwb", "wimax", "wwan",
++        "gps", "fm", "nfc"};
++
++      xioctl(fd, RFKILLIOCGNAME, &rn);
++      name = xstrdup(rn.name);
++      type = xstrdup(rfevent.type < ARRAY_LEN(types) ? types[rfevent.type]
++        : "unknown");
++#else
+       sprintf(toybuf, "/sys/class/rfkill/rfkill%u/uevent", rfevent.idx);
+       fp = xfopen(toybuf, "r");
+       while ((len = getline(&line, &l, fp)) > 0) {
+@@ -93,6 +112,7 @@ void rfkill_main(void)
+       }
+       free(line);
+       fclose(fp);
++#endif
+ 
+       xprintf("%u: %s: %s\n", rfevent.idx, name, type);
+       xprintf("\tSoft blocked: %s\n", rfevent.soft ? "yes" : "no");
+-- 
+2.50.1 (Apple Git-155)
+
