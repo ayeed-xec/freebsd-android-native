@@ -181,9 +181,34 @@ recorded as ignored in the generated file headers. The defaults module
 `no_bti` (from a build policy project not in the tree) is skipped with a
 warning.
 
-Compile check: not built. A real build of these modules with 4 jobs needs the
-tier-0 build files (`tier0-build-files.tar.gz`, absent from the workspace) and
-the FreeBSD 15.1 sysroot/toolchain from `config/toolchain/`. Two generator
-runs over the same tree produce identical output (`diff -r` empty). See
-`report/state.md` for the build blocker and the exact command to run once the
-archive is provided.
+Compile check: NOT RUN. None of the generated files has been compiled. A real
+build of these modules with 4 jobs needs the FreeBSD 15.1 arm64 sysroot and
+the bionic tier-0 build tree; the archive `tier0-build-files.tar.gz` is now in
+the workspace (not committed) but the build has not been run. Compilation
+stays NOT RUN until it is. Two generator runs over the same tree produce
+identical output (`diff -r` empty). See `report/state.md`.
+
+## TestDefaultsAppliedOnce
+
+An early run failed this test before the per-module `applied` map in
+`applyDefaultsChain`/`defaultChain` was added: a shared defaults module
+reachable through two paths was applied twice and appended its flags twice
+(`-Wall appears 2 times, want 1`). The committed code applies each defaults
+module once; the test passes in every run, including `-count=50` and
+`-shuffle=on`.
+
+## go.work
+
+Not shipped. The module works from `tools/bp2cmake` (`go vet ./...`,
+`go test -count=1 ./...`); `go.work` was only for running the same commands
+from the repository root and was removed before the push.
+
+## Archive hand-written files
+
+The hand-written files compared above are the ones in the archive tree:
+`tree/aosp/cmake/tier0/bionic/CMakeLists.txt` (`base`, `log`) and
+`system-tests.cmake` (`cutils`, `cutils_sockets`, `utils`, `utils_binder`).
+Sources and flag order match the generated files for all four libraries; the
+differences listed per library (transitive includes, `header_libs` resolved
+into includes, `whole_static_libs`/`shared_libs` as link targets) are the
+complete set.
