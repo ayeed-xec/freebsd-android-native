@@ -1,0 +1,141 @@
+filegroup {
+    name: "fg_sources",
+    srcs: ["common.cpp"],
+}
+
+cc_defaults {
+    name: "base_defaults",
+    cflags: ["-Wall"],
+    target: {
+        android: {
+            cflags: ["-DANDROID=1"],
+        },
+        darwin: {
+            cflags: ["-DDARWIN=1"],
+        },
+    },
+}
+
+cc_defaults {
+    name: "pvar_defaults",
+    defaults: ["base_defaults"],
+    product_variables: {
+        debuggable: {
+            cflags: ["-DDEBUGGABLE=1"],
+        },
+    },
+}
+
+cc_library_headers {
+    name: "demo_headers",
+    export_include_dirs: ["include"],
+}
+
+cc_library {
+    name: "libdemo",
+    defaults: ["pvar_defaults"],
+    srcs: [
+        "a.cpp",
+        ":fg_sources",
+    ],
+    cppflags: ["-std=c++17"],
+    whole_static_libs: ["libdemo_binder"],
+    header_libs: ["demo_headers"],
+    local_include_dirs: ["include"],
+    version_script: "libdemo.map.txt",
+    target: {
+        android: {
+            srcs: ["android_only.cpp"],
+        },
+        linux: {
+            srcs: ["linux_only.cpp"],
+        },
+        windows: {
+            srcs: ["windows_only.cpp"],
+        },
+    },
+    arch: {
+        arm64: {
+            cflags: ["-DARM64=1"],
+        },
+        x86: {
+            cflags: ["-DX86=1"],
+        },
+    },
+}
+
+cc_defaults {
+    name: "alias_defaults",
+    defaults: ["base_defaults"],
+}
+
+cc_library {
+    name: "libdemo_binder",
+    defaults: ["base_defaults", "alias_defaults"],
+    srcs: ["binder.cpp"],
+}
+
+cc_binary {
+    name: "demo_bin",
+    srcs: ["main.cpp"],
+    static_libs: ["libdemo"],
+    shared_libs: ["liblog"],
+    cpp_std: "gnu++20",
+    ldflags: ["-Wl,--as-needed"],
+}
+
+cc_object {
+    name: "demo_obj",
+    srcs: ["obj.c"],
+    cflags: ["-O2"],
+}
+
+cc_test {
+    name: "demo_test",
+    srcs: ["test.cpp"],
+    static_libs: ["libdemo"],
+}
+
+cc_library {
+    name: "libselect",
+    srcs: ["select.cpp"],
+    cflags: select(soong_config_variable("demo_ns", "mode"), {
+        "fast": ["-DFAST=1"],
+        default: ["-DSLOW=1"],
+    }),
+}
+
+art_cc_defaults {
+    name: "art_demo_defaults",
+    defaults: ["base_defaults"],
+    srcs: ["runtime.cpp"],
+}
+
+art_cc_library {
+    name: "libartdemo",
+    defaults: ["art_demo_defaults"],
+}
+
+art_cc_binary {
+    name: "artdemo_bin",
+    defaults: ["art_demo_defaults"],
+    srcs: ["art_main.cpp"],
+    static_libs: ["libartdemo"],
+}
+
+cc_library {
+    name: "libselect_any",
+    srcs: ["select_any.cpp"],
+    cflags: select(soong_config_variable("demo_ns", "opt_flag"), {
+        any @ flag_val: [flag_val],
+        default: ["-DOPT_DEFAULT"],
+    }),
+    shared_libs: ["libdemo#impl"],
+}
+
+genrule {
+    name: "gen_version",
+    srcs: ["version.txt"],
+    out: ["version.cpp"],
+    cmd: "printf 'const char* kV = \"$(in)\";' > $(out)",
+}
